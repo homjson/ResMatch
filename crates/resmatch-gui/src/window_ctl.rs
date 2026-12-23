@@ -6,13 +6,9 @@ use gpui::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// 隐藏主窗口。窗口保持存在，只是不显示。
-pub fn hide_window(cx: &mut App) {
-    for handle in cx.windows() {
-        let _ = handle.update(cx, |_, window, cx| hide_one(window, cx));
-    }
-}
-
-/// 隐藏指定的窗口。
+///
+/// 必须在窗口自己的事件回调中调用（此时已经持有 `&mut Window`）。
+/// 如果在回调里再通过窗口句柄调用 `update`，会在 `App` 已被借用时再次借用，导致隐藏失败。
 pub fn hide_one(window: &mut Window, cx: &mut App) {
     #[cfg(windows)]
     let _ = cx;

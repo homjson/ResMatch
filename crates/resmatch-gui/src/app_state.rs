@@ -25,11 +25,44 @@ const LOG_LINES: usize = 60;
 /// 检测周期，单位为秒。
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
 
-/// 侧栏宽度。
-const SIDEBAR_WIDTH: f32 = 204.0;
+/// 已切换状态下的显示模式巡检周期，用于发现外部改动并同步系统持久桌面模式。
+const ENFORCE_INTERVAL: Duration = Duration::from_millis(250);
 
-/// 主内容区的左右内边距。
-const CONTENT_PADDING_X: f32 = 32.0;
+/// 宽屏侧栏宽度。
+const SIDEBAR_WIDTH_WIDE: f32 = 204.0;
+
+/// 中等宽度时的侧栏宽度。
+const SIDEBAR_WIDTH_MEDIUM: f32 = 168.0;
+
+/// 窗口宽度断点：不小于该值为宽屏布局。
+const BREAKPOINT_WIDE: f32 = 900.0;
+
+/// 窗口宽度断点：不小于该值为中等布局，小于则为紧凑布局（顶部导航）。
+const BREAKPOINT_MEDIUM: f32 = 700.0;
+
+/// 响应式布局档位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// 宽屏：左侧完整导航 + 多栏内容
+    Wide,
+    /// 中等：收窄侧栏，减少内边距
+    Medium,
+    /// 紧凑：导航移到顶部，内容单列
+    Compact,
+}
+
+impl Layout {
+    /// 根据窗口逻辑宽度选择布局档位。
+    fn from_width(width: f32) -> Self {
+        if width >= BREAKPOINT_WIDE {
+            Layout::Wide
+        } else if width >= BREAKPOINT_MEDIUM {
+            Layout::Medium
+        } else {
+            Layout::Compact
+        }
+    }
+}
 
 /// 弹窗遮罩颜色（黑色，约 45% 不透明度）。
 const OVERLAY: u32 = 0x00000073;
@@ -193,6 +226,14 @@ pub struct ResMatchApp {
     page: Page,
     /// 是否使用深色主题
     dark: bool,
+    /// 自动纠正显示模式的限频与退避状态
+    enforcement: ops::Enforcement,
+    /// 当前布局档位（每次渲染按窗口宽度更新）
+    layout: Layout,
+    /// 窗口逻辑宽度
+    viewport_width: f32,
+    /// 窗口逻辑高度
+    viewport_height: f32,
 }
 
 /// 保存主窗口实体的全局对象，供托盘菜单和全局热键调用。
@@ -228,11 +269,22 @@ impl ResMatchApp {
             notice: None,
             page: Page::Overview,
             dark: false,
+            enforcement: ops::Enforcement::new(),
+            layout: Layout::Wide,
+            viewport_width: 1040.0,
+            viewport_height: 720.0,
         };
 
         // 启动自检：上次切换尚未恢复时立即处理
         match ProcessTable::capture() {
-            Ok(processes) => ops::self_heal(&mut app.monitor, &processes, &app.state_path),
+            Ok(processes) => {
+                // 状态文件与备份都不可读时无法自动恢复，提示用户手动处理
+                if let Err(err) = ops::self_heal(&mut app.monitor, &processes, &app.state_path) {
+                    app.notice = Some(format!(
+                        "启动自检未能完成：{err}。如桌面分辨率不正常，请手动调整或点击“立即恢复”。"
+                    ));
+                }
+            }
             Err(err) => error!("采集进程列表失败，跳过启动自检：{err}"),
         }
         app.refresh_status();
@@ -248,7 +300,35 @@ impl ResMatchApp {
         })
         .detach();
 
+        // 已切换状态下以更高频率巡检显示模式，尽快纠正被外部改回的分辨率
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ENFORCE_INTERVAL).await;
+                if this
+                    .update(cx, |app, cx| app.enforce_display_mode(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         app
+    }
+
+    /// 主内容区左右内边距，随布局档位收缩。
+    fn content_padding_x(&self) -> f32 {
+        match self.layout {
+            Layout::Wide => 32.0,
+            Layout::Medium => 24.0,
+            Layout::Compact => 16.0,
+        }
+    }
+
+    /// 弹窗宽度：不超过 440，窗口较窄时留出两侧边距。
+    fn dialog_width(&self) -> f32 {
+        (self.viewport_width - 48.0).clamp(260.0, 440.0)
     }
 
     /// 当前主题配色。
@@ -264,7 +344,13 @@ impl ResMatchApp {
     fn tick(&mut self, cx: &mut Context<Self>) {
         match ProcessTable::capture() {
             Ok(processes) => {
-                ops::run_cycle(&mut self.monitor, &self.rules, &processes, &self.state_path);
+                ops::run_cycle(
+                    &mut self.monitor,
+                    &self.rules,
+                    &processes,
+                    &self.state_path,
+                    &mut self.enforcement,
+                );
                 self.matched = self
                     .rules
                     .first_match(&processes)
@@ -276,6 +362,39 @@ impl ResMatchApp {
         self.refresh_status();
         crate::tray::sync(cx, self.monitor.state(), self.monitor.restore_owed());
         cx.notify();
+    }
+
+    /// 高频巡检显示模式：已切换（或持久模式待同步）时发现外部改动，按限频规则纠正。
+    fn enforce_display_mode(&mut self, cx: &mut Context<Self>) {
+        if self.monitor.state() != State::Applied && !self.monitor.sync_pending() {
+            // 不在纠正范围内：清空上一轮留下的限频与退避状态
+            self.enforcement.reset();
+            return;
+        }
+        let Some(process) = self.matched.as_deref() else {
+            return;
+        };
+        let Some(rule) = self
+            .rules
+            .rules
+            .iter()
+            .find(|rule| rule.process == process)
+            .cloned()
+        else {
+            return;
+        };
+        // 显示模式读取、限频判断与进程采集都由核心层完成：
+        // 只有确实需要纠正且限频状态允许时才会采集进程列表，避免暂停或退避期间的高频开销
+        if ops::enforce_applied(
+            &mut self.monitor,
+            &rule,
+            &self.state_path,
+            &mut self.enforcement,
+            std::time::Instant::now(),
+        ) {
+            self.refresh_status();
+            cx.notify();
+        }
     }
 
     /// 重新读取桌面显示模式与最近日志。
@@ -651,11 +770,14 @@ impl ResMatchApp {
             .flex()
             .items_start()
             .justify_between()
-            .gap(px(16.0))
+            .flex_wrap()
+            .gap(px(12.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_w(px(220.0))
                     .gap(px(5.0))
                     .child(
                         div()
@@ -785,7 +907,7 @@ impl ResMatchApp {
         }
     }
 
-    /// 渲染侧栏底部的状态卡。
+    /// 渲染侧栏底部的状态卡。中等宽度下隐藏说明文字。
     fn render_side_status(&self) -> gpui::Div {
         let p = self.palette();
         let state = self.monitor.state();
@@ -794,6 +916,13 @@ impl ResMatchApp {
             State::Applied => (p.fg, p.fg, p.fg),
             State::Paused => (p.card, p.muted_fg, p.muted_fg),
         };
+        let desc = (self.layout == Layout::Wide).then(|| {
+            div()
+                .text_size(px(11.0))
+                .line_height(px(15.0))
+                .text_color(rgb(p.muted_fg))
+                .child(self.side_status_desc())
+        });
         div()
             .flex()
             .flex_col()
@@ -826,23 +955,104 @@ impl ResMatchApp {
                             .child(self.status_text()),
                     ),
             )
+            .children(desc)
+    }
+
+    /// 渲染紧凑布局的顶部导航栏：品牌与状态一行，标签页一行。
+    fn render_top_nav(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette();
+        let mut tabs = div().flex().items_center().gap(px(6.0));
+        for (page, label, count) in [
+            (Page::Overview, "概览", None),
+            (Page::Rules, "规则", Some(self.rules.rules.len())),
+            (Page::Logs, "日志", None),
+            (Page::Settings, "设置", None),
+        ] {
+            let active = self.page == page;
+            let hover = p.hover;
+            let text = match count {
+                Some(n) => format!("{label} {n}"),
+                None => label.to_string(),
+            };
+            let tab = div()
+                .id(("top-nav", page as usize))
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(32.0))
+                .flex_1()
+                .rounded(px(7.0))
+                .border_1()
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(hover)))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+                .child(text);
+            let tab = if active {
+                tab.bg(rgb(p.card))
+                    .border_color(rgb(p.border))
+                    .text_color(rgb(p.fg))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .shadow_xs()
+            } else {
+                tab.bg(rgb(p.sidebar))
+                    .border_color(rgb(p.sidebar))
+                    .text_color(rgb(p.muted_fg))
+                    .font_weight(FontWeight::MEDIUM)
+            };
+            tabs = tabs.child(tab);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .bg(rgb(p.sidebar))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .px(px(12.0))
+            .py(px(10.0))
+            .gap(px(8.0))
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .line_height(px(15.0))
-                    .text_color(rgb(p.muted_fg))
-                    .child(self.side_status_desc()),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(self.render_logo(24.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("ResMatch"),
+                            ),
+                    )
+                    .child(self.render_status_badge()),
             )
+            .child(tabs)
     }
 
     /// 渲染侧栏。
     fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.palette();
+        let sidebar_width = if self.layout == Layout::Medium {
+            SIDEBAR_WIDTH_MEDIUM
+        } else {
+            SIDEBAR_WIDTH_WIDE
+        };
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(sidebar_width))
             .h_full()
             .bg(rgb(p.sidebar))
             .border_r_1()
@@ -868,12 +1078,12 @@ impl ResMatchApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("ResMatch"),
                             )
-                            .child(
+                            .children((self.layout != Layout::Medium).then(|| {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(rgb(p.muted_fg))
-                                    .child("分辨率自动匹配"),
-                            ),
+                                    .child("分辨率自动匹配")
+                            })),
                     ),
             )
             .child(
@@ -908,6 +1118,8 @@ impl ResMatchApp {
     // ---------- 概览页 ----------
 
     /// 渲染概览页中的三栏统计。
+    ///
+    /// 宽屏 3 列；中等宽度 2 列 + 1 列；紧凑布局 1 列纵向堆叠。
     fn render_overview_stats(&self) -> gpui::Div {
         let p = self.palette();
         let (mode_text, hz_text, mode_sub) = match &self.current_mode {
@@ -955,72 +1167,76 @@ impl ResMatchApp {
                 .text_color(rgb(p.muted_fg))
                 .child(text)
         };
+        let cell = |label: &str, value: gpui::Div, sub: String| -> gpui::Div {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(6.0))
+                .p(px(16.0))
+                .child(stat_label(label))
+                .child(value)
+                .child(stat_sub(sub))
+        };
+
+        let mode_value = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(19.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(mode_text),
+            )
+            .child(self.render_chip(hz_text));
+        let matched_value = div()
+            .text_size(px(16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .font_family("Consolas")
+            .child(matched_text);
+        let restore_value = div()
+            .text_size(px(15.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(restore_title);
+
+        let first = cell("桌面显示模式", mode_value, mode_sub);
+        let second = cell("命中的规则", matched_value, matched_sub.to_string());
+        let third = cell("恢复状态", restore_value, restore_sub.to_string());
+
+        let body = match self.layout {
+            Layout::Wide => div()
+                .flex()
+                .child(first.border_r_1().border_color(rgb(p.border)))
+                .child(second.border_r_1().border_color(rgb(p.border)))
+                .child(third),
+            Layout::Medium => div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .child(first.border_r_1().border_color(rgb(p.border)))
+                        .child(second),
+                )
+                .child(third.border_t_1().border_color(rgb(p.border))),
+            Layout::Compact => div()
+                .flex()
+                .flex_col()
+                .child(first.border_b_1().border_color(rgb(p.border)))
+                .child(second.border_b_1().border_color(rgb(p.border)))
+                .child(third),
+        };
 
         div()
             .flex()
+            .flex_col()
             .bg(rgb(p.bg))
             .border_t_1()
             .border_color(rgb(p.border))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap(px(6.0))
-                    .p(px(18.0))
-                    .border_r_1()
-                    .border_color(rgb(p.border))
-                    .child(stat_label("桌面显示模式"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(19.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(mode_text),
-                            )
-                            .child(self.render_chip(hz_text)),
-                    )
-                    .child(stat_sub(mode_sub)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap(px(6.0))
-                    .p(px(18.0))
-                    .border_r_1()
-                    .border_color(rgb(p.border))
-                    .child(stat_label("命中的规则"))
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .font_family("Consolas")
-                            .child(matched_text),
-                    )
-                    .child(stat_sub(matched_sub.to_string())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap(px(6.0))
-                    .p(px(18.0))
-                    .child(stat_label("恢复状态"))
-                    .child(
-                        div()
-                            .text_size(px(15.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(restore_title),
-                    )
-                    .child(stat_sub(restore_sub.to_string())),
-            )
+            .child(body)
     }
 
     /// 渲染概览页。
@@ -1046,12 +1262,15 @@ impl ResMatchApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(20.0))
-                    .p(px(22.0))
+                    .flex_wrap()
+                    .gap(px(16.0))
+                    .p(px(20.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .flex_1()
+                            .min_w(px(220.0))
                             .gap(px(14.0))
                             .child(
                                 div()
@@ -1072,6 +1291,8 @@ impl ResMatchApp {
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .gap(px(4.0))
                                     .child(
                                         div()
@@ -1083,6 +1304,7 @@ impl ResMatchApp {
                                     .child(
                                         div()
                                             .text_size(px(13.0))
+                                            .line_height(px(18.0))
                                             .text_color(rgb(p.muted_fg))
                                             .child(self.status_desc()),
                                     ),
@@ -1092,6 +1314,7 @@ impl ResMatchApp {
                         div()
                             .flex()
                             .items_center()
+                            .flex_wrap()
                             .gap(px(8.0))
                             .child(self.render_button(
                                 "toggle-pause",
@@ -1106,15 +1329,6 @@ impl ResMatchApp {
                                 ButtonKind::Outline,
                                 cx,
                                 |this, cx| this.restore_and_pause(cx),
-                            ))
-                            .child(self.render_button(
-                                "hide",
-                                "隐藏到托盘",
-                                ButtonKind::Ghost,
-                                cx,
-                                |_this, cx| {
-                                    crate::window_ctl::hide_window(cx);
-                                },
                             )),
                     ),
             )
@@ -1159,12 +1373,36 @@ impl ResMatchApp {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .text_size(px(12.5))
                             .line_height(px(18.0))
                             .child(msg),
                     ),
             );
         }
+
+        // 显示设置会写入注册表：未开启开机自启动时，异常断电后需要手动打开一次才会恢复原分辨率
+        let autostart_hint = (!self.rules.settings.autostart).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(rgb(p.border))
+                .bg(rgb(p.muted))
+                .text_size(px(12.5))
+                .line_height(px(18.0))
+                .text_color(rgb(p.fg))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child("未开启开机自动启动：游戏运行中若电脑异常断电或蓝屏，重启后桌面会停留在游戏分辨率，需要手动打开一次 ResMatch 才会恢复。可在“设置”中开启。"),
+                )
+        });
 
         let activity_card = self
             .card()
@@ -1173,6 +1411,7 @@ impl ResMatchApp {
                     .flex()
                     .items_start()
                     .justify_between()
+                    .flex_wrap()
                     .gap(px(12.0))
                     .child(self.card_head("最近活动", "最新的切换与恢复记录。"))
                     .child(div().pt(px(16.0)).pr(px(14.0)).child(self.render_button(
@@ -1193,10 +1432,16 @@ impl ResMatchApp {
             .flex_col()
             .gap(px(20.0))
             .child(
-                self.page_head("概览", "查看当前监听状态与桌面显示模式。")
-                    .child(self.render_status_badge()),
+                // 紧凑布局的顶部导航已显示状态，页头不再重复显示
+                if self.layout == Layout::Compact {
+                    self.page_head("概览", "查看当前监听状态与桌面显示模式。")
+                } else {
+                    self.page_head("概览", "查看当前监听状态与桌面显示模式。")
+                        .child(self.render_status_badge())
+                },
             )
             .child(status_card)
+            .children(autostart_hint)
             .child(activity_card)
     }
 
@@ -1249,6 +1494,7 @@ impl ResMatchApp {
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_w(px(0.0))
                     .gap(px(4.0))
                     .child(
                         div()
@@ -1257,6 +1503,8 @@ impl ResMatchApp {
                             .gap(px(8.0))
                             .child(
                                 div()
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .font_family("Consolas")
                                     .text_size(px(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -1275,6 +1523,7 @@ impl ResMatchApp {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(4.0))
                     .child(self.render_switch(
@@ -1359,7 +1608,8 @@ impl ResMatchApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.0))
+                        .flex_wrap()
+                        .gap(px(8.0))
                         .px(px(20.0))
                         .py(px(13.0))
                         .border_t_1()
@@ -1386,12 +1636,14 @@ impl ResMatchApp {
     /// 渲染日志页。
     fn render_logs_page(&self) -> gpui::Div {
         let p = self.palette();
+        // 日志卡片高度随窗口高度收缩，窄矮窗口里由外层滚动兜底
+        let log_height = (self.viewport_height - 250.0).clamp(160.0, 440.0);
         let mut lines = div()
             .id("log-scroll")
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .h(px(440.0))
+            .h(px(log_height))
             .overflow_y_scroll()
             .px(px(20.0))
             .py(px(12.0));
@@ -1426,6 +1678,7 @@ impl ResMatchApp {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .font_family("Consolas")
                             .text_size(px(12.0))
                             .line_height(px(19.0))
@@ -1488,7 +1741,8 @@ impl ResMatchApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(18.0))
+            .flex_wrap()
+            .gap(px(12.0))
             .py(px(13.0))
             .border_b_1()
             .border_color(rgb(p.border))
@@ -1497,6 +1751,7 @@ impl ResMatchApp {
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_w(px(180.0))
                     .gap(px(3.0))
                     .child(
                         div()
@@ -1522,7 +1777,8 @@ impl ResMatchApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .flex_wrap()
+            .gap(px(8.0))
             .py(px(11.0))
             .border_b_1()
             .border_color(rgb(p.border))
@@ -1530,6 +1786,8 @@ impl ResMatchApp {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_w(px(140.0))
                     .gap(px(2.0))
                     .child(
                         div()
@@ -1579,12 +1837,15 @@ impl ResMatchApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(18.0))
+                            .flex_wrap()
+                            .gap(px(12.0))
                             .py(px(13.0))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .flex_1()
+                                    .min_w(px(180.0))
                                     .gap(px(3.0))
                                     .child(
                                         div()
@@ -1633,19 +1894,22 @@ impl ResMatchApp {
                     .child(self.render_setting_row(
                         "关闭主窗口时",
                         "程序继续在后台运行，不中断监听",
-                        self.render_chip("隐藏到托盘"),
+                        self.render_chip("后台运行"),
                     ))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(18.0))
+                            .flex_wrap()
+                            .gap(px(12.0))
                             .pt(px(13.0))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .flex_1()
+                                    .min_w(px(180.0))
                                     .gap(px(3.0))
                                     .child(
                                         div()
@@ -1672,7 +1936,8 @@ impl ResMatchApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(18.0))
+                    .flex_wrap()
+                    .gap(px(12.0))
                     .px(px(20.0))
                     .pt(px(12.0))
                     .pb(px(18.0))
@@ -1680,6 +1945,8 @@ impl ResMatchApp {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w(px(180.0))
                             .gap(px(3.0))
                             .child(
                                 div()
@@ -1742,12 +2009,15 @@ impl ResMatchApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(12.0))
+                            .flex_wrap()
+                            .gap(px(8.0))
                             .pt(px(11.0))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .flex_1()
+                                    .min_w(px(140.0))
                                     .gap(px(2.0))
                                     .child(
                                         div()
@@ -1783,12 +2053,15 @@ impl ResMatchApp {
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
                 .gap(px(12.0))
                 .p(px(18.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
+                        .flex_1()
+                        .min_w(px(220.0))
                         .gap(px(12.0))
                         .child(self.render_logo(34.0))
                         .child(
@@ -1829,7 +2102,8 @@ impl ResMatchApp {
                     .flex()
                     .flex_col()
                     .gap(px(16.0))
-                    .w(px(660.0))
+                    .w_full()
+                    .max_w(px(660.0))
                     .child(appearance_card)
                     .child(behavior_card)
                     .child(hotkey_card)
@@ -1907,6 +2181,8 @@ impl ResMatchApp {
             .child(step_dot("2", step2_active))
             .child(step_label("选择分辨率", step2_active));
 
+        // 列表最大高度随窗口高度收缩
+        let list_max_height = (self.viewport_height - 300.0).clamp(120.0, 230.0);
         let mut list = div()
             .id("wizard-list")
             .flex()
@@ -1916,7 +2192,7 @@ impl ResMatchApp {
             .rounded(px(8.0))
             .border_1()
             .border_color(rgb(p.border))
-            .max_h(px(230.0))
+            .max_h(px(list_max_height))
             .overflow_y_scroll();
         match wizard.step {
             WizardStep::PickProcess => {
@@ -2045,7 +2321,7 @@ impl ResMatchApp {
         let dialog = div()
             .flex()
             .flex_col()
-            .w(px(440.0))
+            .w(px(self.dialog_width()))
             .bg(rgb(p.card))
             .border_1()
             .border_color(rgb(p.border))
@@ -2063,6 +2339,8 @@ impl ResMatchApp {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .gap(px(4.0))
                             .child(
                                 div()
@@ -2117,20 +2395,36 @@ impl ResMatchApp {
 }
 
 impl Render for ResMatchApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
+
+        // 按窗口逻辑尺寸选择布局档位，窗口缩放时自动重排
+        let viewport = window.viewport_size();
+        self.viewport_width = viewport.width.as_f32();
+        self.viewport_height = viewport.height.as_f32();
+        self.layout = Layout::from_width(self.viewport_width);
 
         let mut main = div()
             .id("main-scroll")
             .flex()
             .flex_col()
             .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
             .h_full()
             .overflow_y_scroll()
-            .px(px(CONTENT_PADDING_X))
-            .pt(px(26.0))
+            .px(px(self.content_padding_x()))
+            .pt(px(if self.layout == Layout::Compact {
+                18.0
+            } else {
+                26.0
+            }))
             .pb(px(32.0))
-            .gap(px(20.0));
+            .gap(px(if self.layout == Layout::Compact {
+                16.0
+            } else {
+                20.0
+            }));
         if let Some(notice) = self.render_notice() {
             main = main.child(notice);
         }
@@ -2142,16 +2436,21 @@ impl Render for ResMatchApp {
         };
         main = main.child(page);
 
+        // 根容器裁掉任何溢出内容，避免控件半截露在窗口外
         let mut root = div()
             .id("root")
             .relative()
             .flex()
             .size_full()
+            .overflow_hidden()
             .bg(rgb(p.bg))
             .text_color(rgb(p.fg))
-            .font_family("Microsoft YaHei UI")
-            .child(self.render_sidebar(cx))
-            .child(main);
+            .font_family("Microsoft YaHei UI");
+        root = if self.layout == Layout::Compact {
+            root.flex_col().child(self.render_top_nav(cx)).child(main)
+        } else {
+            root.child(self.render_sidebar(cx)).child(main)
+        };
         if let Some(overlay) = self.render_wizard(cx) {
             root = root.child(overlay);
         }
@@ -2187,7 +2486,7 @@ fn split_log_line(line: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{split_log_line, unique_sizes};
+    use super::{Layout, split_log_line, unique_sizes};
     use resmatch_core::display::DisplayMode;
 
     #[test]
@@ -2215,6 +2514,15 @@ mod tests {
             },
         ];
         assert_eq!(unique_sizes(&modes), vec![(2560, 1440), (1920, 1200)]);
+    }
+
+    #[test]
+    fn 布局档位按窗口宽度划分() {
+        assert_eq!(Layout::from_width(1040.0), Layout::Wide);
+        assert_eq!(Layout::from_width(900.0), Layout::Wide);
+        assert_eq!(Layout::from_width(899.0), Layout::Medium);
+        assert_eq!(Layout::from_width(700.0), Layout::Medium);
+        assert_eq!(Layout::from_width(699.0), Layout::Compact);
     }
 
     #[test]

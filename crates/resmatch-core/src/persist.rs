@@ -147,10 +147,48 @@ pub fn load(path: &Path) -> Result<LoadedState, StateError> {
     Ok(LoadedState::Pending(state))
 }
 
+/// 原始显示模式备份的文件名，与状态文件位于同一目录。
+///
+/// 显示设置会同步写入注册表，状态文件是恢复原分辨率的唯一依据；
+/// 备份用于状态文件损坏或丢失时兜底。
+const BACKUP_FILE: &str = "original.json";
+
+/// 状态文件对应的备份文件路径。
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_file_name(BACKUP_FILE)
+}
+
 /// 记录一次成功的切换：`restore_pending` 写为 `true`。
+///
+/// 写入状态文件之前先把同一份记录写入备份文件，两份文件内容互为副本。
 pub fn mark_applied(path: &Path, state: &StateFile) -> Result<(), StateError> {
     let mut state = state.clone();
     state.restore_pending = true;
+    validate(&state)?;
+    let text = serde_json::to_string_pretty(&state).expect("状态文件可以序列化为 JSON");
+    write_atomically(&backup_path(path), text.as_bytes()).map_err(StateError::Io)?;
+    write_atomically(path, text.as_bytes()).map_err(StateError::Io)
+}
+
+/// 读取备份文件中的记录。备份不存在时返回 `None`。
+pub fn load_backup(path: &Path) -> Result<Option<StateFile>, StateError> {
+    let backup = backup_path(path);
+    let text = match fs::read_to_string(&backup) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(StateError::Io(err)),
+    };
+    let state: StateFile = serde_json::from_str(&text).map_err(StateError::Parse)?;
+    validate(&state)?;
+    Ok(Some(state))
+}
+
+/// 用指定的记录重写状态文件，并标记为已恢复。
+///
+/// 用于状态文件损坏、根据备份完成恢复之后重建状态文件。
+pub fn write_restored(path: &Path, state: &StateFile) -> Result<(), StateError> {
+    let mut state = state.clone();
+    state.restore_pending = false;
     validate(&state)?;
     let text = serde_json::to_string_pretty(&state).expect("状态文件可以序列化为 JSON");
     write_atomically(path, text.as_bytes()).map_err(StateError::Io)
@@ -185,8 +223,8 @@ fn validate(state: &StateFile) -> Result<(), StateError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LoadedState, ModeRecord, StateError, StateFile, default_state_path, load, mark_applied,
-        mark_restored,
+        LoadedState, ModeRecord, StateError, StateFile, default_state_path, load, load_backup,
+        mark_applied, mark_restored, write_restored,
     };
 
     /// 一条处于待恢复状态的记录
@@ -264,16 +302,53 @@ mod tests {
     }
 
     #[test]
-    fn 写入后不残留临时文件() {
+    fn 写入后只保留状态文件与备份文件() {
         let dir = tempfile::tempdir().expect("应能创建临时目录");
         let path = dir.path().join("state.json");
         mark_applied(&path, &pending_state()).expect("应能写入状态文件");
 
-        let entries: Vec<_> = std::fs::read_dir(dir.path())
+        let mut entries: Vec<_> = std::fs::read_dir(dir.path())
             .expect("应能读取目录")
             .map(|entry| entry.expect("应能读取目录项").file_name())
             .collect();
-        assert_eq!(entries, vec![std::ffi::OsString::from("state.json")]);
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![
+                std::ffi::OsString::from("original.json"),
+                std::ffi::OsString::from("state.json")
+            ]
+        );
+    }
+
+    #[test]
+    fn 状态文件损坏时可以从备份读出原始记录() {
+        let dir = tempfile::tempdir().expect("应能创建临时目录");
+        let path = dir.path().join("state.json");
+        mark_applied(&path, &pending_state()).expect("应能写入状态文件");
+        std::fs::write(&path, "{ not json").expect("应能写入损坏内容");
+
+        assert_eq!(
+            load_backup(&path).expect("应能读取备份"),
+            Some(pending_state())
+        );
+    }
+
+    #[test]
+    fn 没有备份时返回空() {
+        let dir = tempfile::tempdir().expect("应能创建临时目录");
+        assert_eq!(
+            load_backup(&dir.path().join("state.json")).expect("不应报错"),
+            None
+        );
+    }
+
+    #[test]
+    fn 按备份重建的状态文件标记为已恢复() {
+        let dir = tempfile::tempdir().expect("应能创建临时目录");
+        let path = dir.path().join("state.json");
+        write_restored(&path, &pending_state()).expect("应能重建状态文件");
+        assert_eq!(load(&path).unwrap(), LoadedState::Clean);
     }
 
     #[test]

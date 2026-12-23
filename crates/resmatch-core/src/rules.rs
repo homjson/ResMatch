@@ -177,11 +177,24 @@ impl Rule {
 }
 
 /// 与规则无关的通用设置。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// 新建配置或旧配置缺少该项时的开机自动启动设置。
+fn default_autostart() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
-    /// 是否开机自动启动。默认关闭，由用户在界面中开启。
-    #[serde(default)]
+    /// 是否开机自动启动。默认开启：显示设置会写入注册表，异常断电后需要登录时自愈恢复原分辨率。
+    #[serde(default = "default_autostart")]
     pub autostart: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            autostart: default_autostart(),
+        }
+    }
 }
 
 /// 规则表。

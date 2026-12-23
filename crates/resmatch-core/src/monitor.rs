@@ -45,6 +45,8 @@ pub enum ApplyOutcome {
     Applied,
     /// 桌面已经处于目标显示模式，没有做任何改动
     AlreadyTarget,
+    /// 桌面已经是目标显示模式，但系统持久桌面模式未能同步，需要稍后重试
+    TargetUnsynced,
     /// 切换失败（目标模式不可用或系统接口报错）
     Failed,
 }
@@ -76,6 +78,8 @@ pub struct Monitor {
     miss_count: u8,
     untouched: bool,
     restore_owed: bool,
+    /// 桌面已是目标模式，但系统持久桌面模式尚未同步，需要重试
+    sync_pending: bool,
 }
 
 impl Default for Monitor {
@@ -92,6 +96,7 @@ impl Monitor {
             miss_count: 0,
             untouched: false,
             restore_owed: false,
+            sync_pending: false,
         }
     }
 
@@ -103,6 +108,11 @@ impl Monitor {
     /// 桌面是否仍处于切换后的状态（尚未恢复）。
     pub fn restore_owed(&self) -> bool {
         self.restore_owed
+    }
+
+    /// 系统持久桌面模式是否仍待同步。
+    pub fn sync_pending(&self) -> bool {
+        self.sync_pending
     }
 
     /// 推进一个检测周期，返回需要执行的动作。
@@ -150,6 +160,12 @@ impl Monitor {
             ApplyOutcome::AlreadyTarget | ApplyOutcome::Failed => {
                 // 目标进程运行期间不再重复尝试
                 self.untouched = true;
+                self.sync_pending = false;
+            }
+            ApplyOutcome::TargetUnsynced => {
+                // 桌面无需切换，但持久桌面模式仍需在后续周期重试同步
+                self.untouched = true;
+                self.sync_pending = true;
             }
         }
     }
@@ -166,6 +182,11 @@ impl Monitor {
                 self.miss_count = 0;
             }
         }
+    }
+
+    /// 持久桌面模式已同步完成。
+    pub fn clear_sync_pending(&mut self) {
+        self.sync_pending = false;
     }
 
     /// 用户选择暂停。如果桌面已被切换，返回 [`Action::Restore`]，要求调用方先恢复再暂停。
@@ -259,6 +280,19 @@ mod tests {
         assert_eq!(monitor.tick(false), None);
         assert_eq!(monitor.tick(false), None);
         assert_eq!(monitor.shutdown(), None);
+    }
+
+    #[test]
+    fn 桌面已是目标模式但未同步时保留待同步标记() {
+        let mut monitor = Monitor::new();
+        assert_eq!(monitor.tick(true), Some(Action::Apply));
+        monitor.on_apply(ApplyOutcome::TargetUnsynced);
+        assert_eq!(monitor.state(), State::Idle);
+        assert!(monitor.sync_pending());
+        // 运行期间不重复下发切换
+        assert_eq!(monitor.tick(true), None);
+        monitor.clear_sync_pending();
+        assert!(!monitor.sync_pending());
     }
 
     #[test]

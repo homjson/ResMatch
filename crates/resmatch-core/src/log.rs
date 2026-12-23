@@ -60,6 +60,22 @@ pub enum Event<'a> {
         /// 目标进程名
         process: &'a str,
     },
+    /// 目标进程仍在运行时，桌面显示模式被外部改动，已重新切换回目标值
+    Reapplied {
+        /// 目标进程名
+        process: &'a str,
+        /// 外部改动后的显示模式
+        from: DisplayMode,
+        /// 重新切换后的显示模式
+        to: DisplayMode,
+    },
+    /// 系统持久化桌面模式与规则目标不一致，已同步
+    PersistentSynced {
+        /// 目标进程名
+        process: &'a str,
+        /// 同步后的显示模式
+        mode: DisplayMode,
+    },
 }
 
 impl Event<'_> {
@@ -70,7 +86,9 @@ impl Event<'_> {
             | Event::AlreadyTarget { .. }
             | Event::Switched { .. }
             | Event::Restored { .. }
-            | Event::Adopted { .. } => Level::Info,
+            | Event::Adopted { .. }
+            | Event::Reapplied { .. }
+            | Event::PersistentSynced { .. } => Level::Info,
             Event::SwitchFailed { .. } | Event::RestoreFailed { .. } => Level::Error,
         }
     }
@@ -94,6 +112,12 @@ impl Event<'_> {
                 format!(
                     "启动自检：上次切换尚未恢复，目标进程 {process} 仍在运行，已接管为已切换状态"
                 )
+            }
+            Event::Reapplied { process, from, to } => {
+                format!("桌面显示模式被外部改动，已重新切换：{from} → {to}（{process}）")
+            }
+            Event::PersistentSynced { process, mode } => {
+                format!("已同步系统桌面显示模式：{mode}（{process}）")
             }
         }
     }
@@ -271,7 +295,8 @@ impl FileLogger {
 
 impl log::Log for FileLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Info
+        // 只记录本工具的日志，过滤界面框架与第三方依赖的输出
+        metadata.level() <= log::Level::Info && metadata.target().starts_with("resmatch")
     }
 
     fn log(&self, record: &log::Record) {
@@ -377,6 +402,24 @@ mod logger_tests {
     }
 
     #[test]
+    fn 第三方依赖的日志不记录() {
+        let dir = tempfile::tempdir().expect("应能创建临时目录");
+        let logger = logger(Some(dir.path().to_path_buf()));
+
+        let noise = log::RecordBuilder::new()
+            .args(format_args!("System settings changed: Environment"))
+            .level(Level::Info)
+            .target("gpui_platform_windows::events")
+            .build();
+        logger.log(&noise);
+
+        assert_eq!(
+            std::fs::read_dir(dir.path()).expect("应能读取目录").count(),
+            0
+        );
+    }
+
+    #[test]
     fn 没有配置日志目录时不写文件也不报错() {
         let logger = logger(None);
         logger.log(&record());
@@ -449,6 +492,23 @@ mod tests {
             Level::Info
         );
         assert_eq!(Event::Adopted { process: "cs2.exe" }.level(), Level::Info);
+        assert_eq!(
+            Event::Reapplied {
+                process: "cs2.exe",
+                from: DisplayMode {
+                    width: 2560,
+                    height: 1440,
+                    refresh: 240,
+                },
+                to: DisplayMode {
+                    width: 1920,
+                    height: 1200,
+                    refresh: 240,
+                },
+            }
+            .level(),
+            Level::Info
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ The first use case is CS2, with a desktop resolution of 2560×1440 and a game re
 - **Recovery from failures**: the desktop resolution is protected at three levels.
   - It is restored on a normal exit.
   - If the utility is terminated by force, the desktop is restored the next time it starts.
-  - Display settings are never written to the registry, so the original values return after a reboot.
+  - Display-mode changes are also persisted to the registry, so exclusive-fullscreen games do not snap the desktop back to the old mode on Alt+Tab; the original mode is written back on restore, and startup self-healing repairs it after an abnormal shutdown.
 - **No change when the resolution already matches**: if the desktop resolution already equals the target resolution, the utility makes no change, and it leaves the desktop alone after the program exits.
 - **Primary monitor only**, with no dependence on the GPU vendor, no administrator privileges, and no network access.
 - **Logging**: records detected target processes, successful and failed switches, successful and failed restores, and the self-healing performed at startup. Logs are written to one file per day, and the most recent 7 days are kept.
@@ -28,7 +28,7 @@ The first use case is CS2, with a desktop resolution of 2560×1440 and a game re
 - **System tray**: the icon uses three colors for monitoring, switched, and paused. The menu offers showing the main window, pausing or resuming, restoring the resolution immediately, and quitting.
 - **Background operation**: closing the main window keeps the program running. The program exits only through the tray menu item Quit.
 - **Global hotkey**: Ctrl+Alt+R restores the resolution and pauses monitoring.
-- **Start at login**: off by default. It is turned on in the main window.
+- **Start at login**: on by default; it can be turned off in Settings. Display settings are persisted to the registry, so auto-start lets self-healing restore the original mode after an abnormal shutdown.
 - **Single instance**: only one instance can run at a time.
 
 ## Development status
@@ -86,9 +86,11 @@ Paused
 ### Key design decisions
 
 - **The state file is written before the display mode is switched.** If the write fails, no switch happens. If the switch fails, the state file is reverted. The desktop therefore never ends up switched without a record of how to restore it.
-- **Display settings are never written to the registry.** The system calls are made without the flag that writes to the registry, which is why the original resolution returns after a reboot.
+- **Display-mode changes are persisted to the registry.** The system calls use `CDS_UPDATEREGISTRY` so the persistent desktop mode always matches the current one and exclusive-fullscreen games do not revert to an old resolution on Alt+Tab; the original mode is written back on restore. After an abnormal power loss, enable auto-start (or launch the app once) so self-healing restores the original mode.
 - **A failed restore leads to the paused state**, and the restore record is kept, so the utility does not retry on every cycle. The restore is attempted again at the next startup.
 - **Refresh rate matching allows a tolerance of 1 Hz**, which covers systems that report 60 Hz as 59 Hz.
+
+- **Pause monitoring before changing the resolution**: while the target program is running, the tool switches the desktop back to the resolution in the matching rule.
 
 ## Technology stack
 
@@ -112,7 +114,7 @@ The configuration file is located at `%APPDATA%\ResMatch\config.toml`.
 
 ```toml
 [settings]
-autostart = false
+autostart = true
 
 [[rules]]
 process = "cs2.exe"

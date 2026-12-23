@@ -120,6 +120,14 @@ impl Display {
         platform::current_mode(&self.device)
     }
 
+    /// 读取系统持久化的桌面显示模式（注册表中记录的桌面默认模式）。
+    ///
+    /// 切换与恢复时会通过 `CDS_UPDATEREGISTRY` 让该值与当前模式保持一致，
+    /// 避免独占全屏程序失去焦点时把桌面恢复成旧分辨率。
+    pub fn persistent_mode(&self) -> Result<DisplayMode, DisplayError> {
+        platform::persistent_mode(&self.device)
+    }
+
     /// 在显示器支持的显示模式中查找与目标匹配的一项。
     ///
     /// 刷新率优先取完全相等的模式，其次取相差 1 Hz 以内的模式；
@@ -135,8 +143,9 @@ impl Display {
 
     /// 把显示器切换到指定的显示模式。
     ///
-    /// 先验证目标模式是否可用，再应用。应用时不写入注册表，因此重启电脑后显示设置会自动回到原值。
-    /// 返回值是切换后实际生效的显示模式。
+    /// 先验证目标模式是否可用，再应用；应用时同步写入注册表，使系统持久桌面模式
+    /// 与当前模式一致，从而避免独占全屏程序切换时把桌面恢复成旧分辨率。
+    /// 恢复桌面时同样通过本函数写回原模式。返回值是切换后实际生效的显示模式。
     pub fn apply(&self, mode: &DisplayMode) -> Result<DisplayMode, DisplayError> {
         platform::apply(&self.device, mode)
     }
@@ -164,6 +173,10 @@ mod platform {
         unsupported()
     }
 
+    pub fn persistent_mode(_device: &str) -> Result<DisplayMode, DisplayError> {
+        unsupported()
+    }
+
     pub fn available_modes(_device: &str) -> Result<Vec<DisplayMode>, DisplayError> {
         unsupported()
     }
@@ -186,10 +199,11 @@ mod platform {
 mod platform {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
-        CDS_TEST, CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
-        DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
-        ENUM_DISPLAY_SETTINGS_MODE, EnumDisplaySettingsW, GetMonitorInfoW,
-        MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint,
+        CDS_TEST, CDS_TYPE, CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW,
+        DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
+        ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, ENUM_REGISTRY_SETTINGS,
+        EnumDisplaySettingsW, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW,
+        MonitorFromPoint,
     };
     use windows::core::PCWSTR;
 
@@ -322,6 +336,21 @@ mod platform {
         Ok(to_display_mode(&mode))
     }
 
+    pub fn persistent_mode(device: &str) -> Result<DisplayMode, DisplayError> {
+        let wide = wide_device(device);
+        let mut mode = DEVMODEW::default();
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        // SAFETY: device 指向有效的以 0 结尾的字符串，mode 已按接口要求填入 dmSize。
+        if !unsafe {
+            EnumDisplaySettingsW(PCWSTR(wide.as_ptr()), ENUM_REGISTRY_SETTINGS, &mut mode)
+        }
+        .as_bool()
+        {
+            return Err(DisplayError::QueryFailed("EnumDisplaySettingsW"));
+        }
+        Ok(to_display_mode(&mode))
+    }
+
     pub fn find_mode(
         device: &str,
         width: u32,
@@ -349,8 +378,10 @@ mod platform {
         if code != DISP_CHANGE_SUCCESSFUL.0 {
             return Err(DisplayError::TestFailed(code));
         }
-        // flags 传 0 表示不使用 CDS_UPDATEREGISTRY，显示设置不会写入注册表
-        let code = change(device, &target, CDS_TYPE(0));
+        // 使用 CDS_UPDATEREGISTRY 同步写入注册表，使系统持久桌面模式始终与当前一致：
+        // 独占全屏程序（如 CS2）Alt+Tab 最小化时系统恢复的是持久桌面模式，
+        // 若注册表仍是旧分辨率，桌面会先被切回旧值再被校正。
+        let code = change(device, &target, CDS_UPDATEREGISTRY);
         if code != DISP_CHANGE_SUCCESSFUL.0 {
             return Err(DisplayError::ApplyFailed(code));
         }
