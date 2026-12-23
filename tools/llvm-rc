@@ -1,0 +1,10 @@
+#!/bin/sh
+# 在 macOS 上交叉编译 Windows 程序时，用 Zig 内置的资源编译器代替 llvm-rc。
+# embed-resource 会先以 “-V /?” 探测编译器类型，这里按 llvm-rc 的格式回应，其余参数原样转交。
+for arg in "$@"; do
+  case "$arg" in
+    '/?') echo "OVERVIEW: Resource Converter (zig rc wrapper)"; exit 0 ;;
+  esac
+done
+ZIG="${ZIG:-$HOME/.local/opt/zig-aarch64-macos-0.17.1/zig}"
+exec "$ZIG" rc "$@"

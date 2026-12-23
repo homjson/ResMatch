@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/resmatch-core", "crates/resmatch-cli", "crates/resmatch-gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# 直接依赖一律精确锁定版本，配合提交 Cargo.lock 保证构建可复现
+[workspace.dependencies]
+resmatch-core = { path = "crates/resmatch-core" }
+windows = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+sysinfo = "=0.40.5"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+toml = "=1.2.3"
+clap = { version = "=4.6.10", features = ["derive"] }
+log = "=0.4.35"
+jiff = "=1.1.1"
+ctrlc = "=3.5.4"
+tempfile = "=3.27.0"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+tray-icon = "=0.28.0"
+muda = "=0.22.3"
+global-hotkey = "=0.11.0"
+auto-launch = "=0.6.1"
+raw-window-handle = "=0.6.2"
+
