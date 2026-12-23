@@ -19,12 +19,6 @@
 - **只操作主显示器**，不依赖显卡品牌，不需要管理员权限，不访问网络。
 - **日志**：记录检测到目标进程、切换成功与失败、恢复成功与失败、启动时的自愈操作。日志按天写入文件，保留最近 7 天。
 
-### 命令行程序 `resmatch-cli`
-
-- 读取配置文件中的规则并监听，也可以用参数临时指定一条规则。
-- 通过子命令 `add`、`list`、`remove` 管理规则。
-- 按 Ctrl+C 结束时，如果桌面已被切换，先恢复再退出。
-
 ### 图形界面程序 `resmatch`
 
 - **主窗口**：显示当前状态（监听中、已切换、已暂停）、桌面当前的分辨率与刷新率、命中的规则、规则列表和最近日志。
@@ -39,22 +33,20 @@
 
 | 模块 | 状态 |
 |---|---|
-| `resmatch-core` | 已在 Windows 上实际运行验证，单元测试覆盖状态机、规则、状态文件与进程检测 |
-| `resmatch-cli` | 已在 Windows 上实际运行验证，反复 Alt+Tab 可以正常切回游戏 |
+| `resmatch-core` | 单元测试覆盖状态机、规则、状态文件与进程检测；分辨率切换与恢复逻辑已在 Windows 上实际运行验证，反复 Alt+Tab 可以正常切回游戏 |
 | `resmatch-gui` | 代码已完成并通过编译检查，尚未在 Windows 上实际运行 |
 
 图形界面程序需要先在 Windows 上构建，构建方法见下文“构建”。
 
 ## 架构
 
-项目使用 Rust 编写，采用 Cargo workspace，按职责划分为三个 crate。核心逻辑不依赖任何界面框架。
+项目使用 Rust 编写，采用 Cargo workspace，按职责划分为两个 crate。核心逻辑不依赖任何界面框架。
 
 ```
 ResMatch/
 ├── Cargo.toml              # workspace 配置与依赖版本
 ├── crates/
 │   ├── resmatch-core/      # 核心逻辑，不依赖界面
-│   ├── resmatch-cli/      # 命令行程序
 │   └── resmatch-gui/      # 图形界面程序
 ├── docs/                   # 需求、开发方案与构建说明
 └── tools/                  # 交叉编译辅助脚本
@@ -105,7 +97,6 @@ Paused（已暂停）
 | 配置文件 | `serde`、`toml` | 1.0.230、1.2.3 |
 | 状态文件 | `serde_json` | 1.0.157 |
 | 日志 | `log`、`jiff` | 0.4.35、1.1.1 |
-| 命令行参数 | `clap` | 4.6.10 |
 | 界面框架 | `gpui`、`gpui_platform` | 0.3.0 |
 | 系统托盘 | `tray-icon`、`muda` | 0.28.0、0.22.3 |
 | 全局热键 | `global-hotkey` | 0.11.0 |
@@ -156,25 +147,13 @@ enabled = true
 - Windows 10 1809 及以上
 - 构建图形界面程序需要 Visual Studio Build Tools，并勾选“使用 C++ 的桌面开发”工作负载
 
-### 构建命令行程序
-
-```powershell
-cargo build --release -p resmatch-cli
-```
-
-生成的程序位于 `target\release\resmatch-cli.exe`。
-
-```bat
-resmatch-cli add --process cs2.exe --width 1920 --height 1200
-resmatch-cli list
-resmatch-cli
-```
-
-### 构建图形界面程序
+### 构建
 
 ```powershell
 cargo build --release -p resmatch-gui
 ```
+
+首次运行后，在主窗口中点击“添加规则”，从正在运行的进程中点选目标程序，再点选目标分辨率即可。
 
 生成的程序位于 `target\release\resmatch.exe`。
 
