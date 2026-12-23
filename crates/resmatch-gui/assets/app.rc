@@ -1,0 +1,2 @@
+// 应用图标：多尺寸 .ico，由 tools/gen_icons.py 生成
+1 ICON "app.ico"

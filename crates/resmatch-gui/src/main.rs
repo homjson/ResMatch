@@ -140,7 +140,7 @@ fn start(cx: &mut App, config_path: PathBuf, state_path: PathBuf) {
     let view = cx.new(|cx| ResMatchApp::new(config_path, state_path, cx));
     cx.set_global(ViewHandle(view.clone()));
 
-    let bounds = Bounds::centered(None, size(px(760.0), px(640.0)), cx);
+    let bounds = Bounds::centered(None, size(px(1040.0), px(720.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {

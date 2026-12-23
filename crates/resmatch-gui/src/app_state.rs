@@ -1,11 +1,14 @@
-//! 主窗口：显示当前状态、桌面显示模式、命中的规则、规则列表、设置与最近日志。
+//! 主窗口：采用左侧导航的多页面布局。
+//!
+//! 页面分为概览、规则、日志、设置四个，各自承担单一职责。
+//! 本模块只负责界面渲染与用户操作，系统调用与状态机都在 `resmatch-core` 中。
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    Context, ElementId, Entity, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Window, div, prelude::*, px, rgb,
+    Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba,
 };
 use log::{error, info};
 
@@ -22,16 +25,127 @@ const LOG_LINES: usize = 60;
 /// 检测周期，单位为秒。
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
 
-const BG: u32 = 0x1b1d23;
-const PANEL: u32 = 0x262930;
-const BORDER: u32 = 0x353941;
-const TEXT: u32 = 0xe8e8ea;
-const MUTED: u32 = 0x9aa0ab;
-const ACCENT: u32 = 0x3d8bfd;
-const GREEN: u32 = 0x4caf50;
-const ORANGE: u32 = 0xf59e0b;
-const GRAY: u32 = 0x8e8e93;
-const RED: u32 = 0xef5350;
+/// 侧栏宽度。
+const SIDEBAR_WIDTH: f32 = 204.0;
+
+/// 主内容区的左右内边距。
+const CONTENT_PADDING_X: f32 = 32.0;
+
+/// 弹窗遮罩颜色（黑色，约 45% 不透明度）。
+const OVERLAY: u32 = 0x00000073;
+
+/// 浅色主题配色（黑白灰单色，zinc 色系）。
+#[derive(Debug, Clone, Copy)]
+struct Palette {
+    /// 页面背景
+    bg: u32,
+    /// 侧栏背景
+    sidebar: u32,
+    /// 卡片背景
+    card: u32,
+    /// 主文字
+    fg: u32,
+    /// 次要文字
+    muted_fg: u32,
+    /// 弱化填充（开关轨道、标签背景）
+    muted: u32,
+    /// 边框
+    border: u32,
+    /// 主色（等同于前景色，用于主按钮与选中态）
+    primary: u32,
+    /// 主色上的文字
+    primary_fg: u32,
+    /// 悬停背景
+    hover: u32,
+    /// 主按钮悬停背景
+    primary_hover: u32,
+    /// 成功色（监听中状态）
+    success: u32,
+    /// 成功色悬停背景
+    success_hover: u32,
+    /// 成功色上的文字
+    success_fg: u32,
+    /// 成功色浅背景（徽章、状态圆点底色）
+    success_soft: u32,
+    /// 成功色浅边框
+    success_border: u32,
+    /// 成功色文字（浅背景上使用）
+    success_text: u32,
+}
+
+impl Palette {
+    /// 浅色主题。
+    fn light() -> Self {
+        Palette {
+            bg: 0xfafafa,
+            sidebar: 0xf4f4f5,
+            card: 0xffffff,
+            fg: 0x09090b,
+            muted_fg: 0x71717a,
+            muted: 0xf4f4f5,
+            border: 0xe4e4e7,
+            primary: 0x18181b,
+            primary_fg: 0xfafafa,
+            hover: 0xededef,
+            primary_hover: 0x2f2f33,
+            success: 0x16a34a,
+            success_hover: 0x15803d,
+            success_fg: 0xffffff,
+            success_soft: 0xf0fdf4,
+            success_border: 0xbbf7d0,
+            success_text: 0x15803d,
+        }
+    }
+
+    /// 深色主题。
+    fn dark() -> Self {
+        Palette {
+            bg: 0x09090b,
+            sidebar: 0x0c0c0f,
+            card: 0x111114,
+            fg: 0xfafafa,
+            muted_fg: 0xa1a1aa,
+            muted: 0x1c1c20,
+            border: 0x27272a,
+            primary: 0xfafafa,
+            primary_fg: 0x18181b,
+            hover: 0x27272a,
+            primary_hover: 0xe4e4e7,
+            success: 0x22c55e,
+            success_hover: 0x16a34a,
+            success_fg: 0x052e16,
+            success_soft: 0x0d2a19,
+            success_border: 0x166534,
+            success_text: 0x4ade80,
+        }
+    }
+}
+
+/// 当前显示的页面。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    /// 概览
+    Overview,
+    /// 规则
+    Rules,
+    /// 日志
+    Logs,
+    /// 设置
+    Settings,
+}
+
+/// 按钮的视觉样式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ButtonKind {
+    /// 主要按钮：反色填充
+    Primary,
+    /// 描边按钮
+    Outline,
+    /// 成功按钮：绿色填充，用于监听状态
+    Success,
+    /// 文字按钮
+    Ghost,
+}
 
 /// 添加规则向导所处的步骤。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +189,10 @@ pub struct ResMatchApp {
     wizard: Option<Wizard>,
     /// 显示在界面上的提示信息
     notice: Option<String>,
+    /// 当前页面
+    page: Page,
+    /// 是否使用深色主题
+    dark: bool,
 }
 
 /// 保存主窗口实体的全局对象，供托盘菜单和全局热键调用。
@@ -108,6 +226,8 @@ impl ResMatchApp {
             logs: Vec::new(),
             wizard: None,
             notice: None,
+            page: Page::Overview,
+            dark: false,
         };
 
         // 启动自检：上次切换尚未恢复时立即处理
@@ -129,6 +249,15 @@ impl ResMatchApp {
         .detach();
 
         app
+    }
+
+    /// 当前主题配色。
+    fn palette(&self) -> Palette {
+        if self.dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        }
     }
 
     /// 推进一个检测周期，并刷新界面与托盘上显示的状态。
@@ -254,6 +383,13 @@ impl ResMatchApp {
         }
     }
 
+    /// 向导返回上一步：重新选择进程。
+    fn wizard_back(&mut self) {
+        if let Some(wizard) = self.wizard.as_mut() {
+            wizard.step = WizardStep::PickProcess;
+        }
+    }
+
     /// 启用或停用一条规则。
     fn set_rule_enabled(&mut self, index: usize, enabled: bool) {
         if let Some(rule) = self.rules.rules.get_mut(index) {
@@ -301,334 +437,680 @@ impl ResMatchApp {
         }
     }
 
-    /// 状态标签的颜色。
-    fn status_color(&self) -> u32 {
+    /// 状态标题下方的说明文字。
+    fn status_desc(&self) -> &'static str {
         match self.monitor.state() {
-            State::Idle => GREEN,
-            State::Applied => ORANGE,
-            State::Paused => GRAY,
+            State::Idle => "规则命中时自动切换桌面分辨率，进程退出后恢复",
+            State::Applied => "目标进程正在运行，桌面分辨率已与规则保持一致",
+            State::Paused => "暂停期间不会切换分辨率，点击“继续监听”恢复检测",
         }
     }
 
-    /// 渲染状态标签。
-    fn render_status_pill(&self) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_lg()
-            .bg(rgb(self.status_color()))
-            .text_color(rgb(0xffffff))
-            .text_sm()
-            .child(self.status_text().to_string())
+    /// 侧栏状态卡的说明文字。
+    fn side_status_desc(&self) -> &'static str {
+        match self.monitor.state() {
+            State::Idle => "每秒检测一次进程，规则命中时自动切换",
+            State::Applied => "已记录原分辨率，进程退出后自动恢复",
+            State::Paused => "不检测进程，桌面保持当前设置",
+        }
     }
 
-    /// 渲染一行“名称：取值”形式的信息。
-    fn render_info(&self, label: &str, value: impl Into<gpui::SharedString>) -> impl IntoElement {
-        div()
-            .flex()
-            .gap_2()
-            .text_sm()
-            .child(
-                div()
-                    .w(px(96.0))
-                    .text_color(rgb(MUTED))
-                    .child(label.to_string()),
-            )
-            .child(div().flex_1().child(value.into()))
-    }
-
-    /// 渲染一块带标题的内容区域。
-    fn render_section(&self, title: &str) -> gpui::Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_4()
-            .rounded_lg()
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .child(div().text_base().child(title.to_string()))
-    }
+    // ---------- 通用小部件 ----------
 
     /// 渲染一个按钮。
     fn render_button(
         &self,
         id: impl Into<ElementId>,
-        label: &str,
-        color: u32,
+        label: impl Into<gpui::SharedString>,
+        kind: ButtonKind,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
+        let p = self.palette();
+        let label: gpui::SharedString = label.into();
+        let (bg, fg, border, hover_bg) = match kind {
+            ButtonKind::Primary => (p.primary, p.primary_fg, p.primary, p.primary_hover),
+            ButtonKind::Outline => (p.card, p.fg, p.border, p.hover),
+            ButtonKind::Success => (p.success, p.success_fg, p.success, p.success_hover),
+            ButtonKind::Ghost => (p.card, p.fg, p.card, p.hover),
+        };
         div()
             .id(id)
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .bg(rgb(color))
-            .text_color(rgb(0xffffff))
-            .text_sm()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .h(px(32.0))
+            .px(px(12.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(rgb(border))
+            .bg(rgb(bg))
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(fg))
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(lighten(color))))
+            .hover(move |style| style.bg(rgb(hover_bg)))
             .on_click(cx.listener(move |this, _event, _window, cx| on_click(this, cx)))
+            .child(label)
+    }
+
+    /// 渲染一个开关。
+    fn render_switch(
+        &self,
+        id: impl Into<ElementId>,
+        checked: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let p = self.palette();
+        let track_bg = if checked { p.primary } else { p.muted };
+        let track_border = if checked { p.primary } else { p.border };
+        let knob_bg = if checked { p.primary_fg } else { p.card };
+        let track = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .w(px(38.0))
+            .h(px(22.0))
+            .px(px(2.0))
+            .flex_none()
+            .rounded(px(999.0))
+            .border_1()
+            .border_color(rgb(track_border))
+            .bg(rgb(track_bg))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _event, _window, cx| on_click(this, cx)))
+            .child(div().size(px(16.0)).rounded(px(999.0)).bg(rgb(knob_bg)));
+        if checked {
+            track.justify_end()
+        } else {
+            track.justify_start()
+        }
+    }
+
+    /// 渲染一个小标签。
+    fn render_chip(&self, text: impl Into<gpui::SharedString>) -> gpui::Div {
+        let p = self.palette();
+        let text: gpui::SharedString = text.into();
+        div()
+            .flex()
+            .items_center()
+            .h(px(21.0))
+            .px(px(8.0))
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.muted))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.fg))
+            .child(text)
+    }
+
+    /// 渲染品牌图形：圆角深色底 + 四角取景框 + 水平双向箭头。
+    ///
+    /// 与 `tools/gen_icons.py` 生成的应用图标、托盘图形保持同一视觉。
+    fn render_logo(&self, size: f32) -> gpui::Div {
+        let p = self.palette();
+        let inset = (size * 0.20).round();
+        let len = (size * 0.26).round();
+        let stroke = px((size * 0.075).max(1.5));
+        let radius = px((size * 0.11).max(2.0));
+        let corner = |top: bool, left: bool| -> gpui::Div {
+            let mut c = div()
+                .absolute()
+                .w(px(len))
+                .h(px(len))
+                .border_color(rgb(p.primary_fg));
+            if top {
+                c = c.top(px(inset)).border_t(stroke);
+            } else {
+                c = c.bottom(px(inset)).border_b(stroke);
+            }
+            if left {
+                c = c.left(px(inset)).border_l(stroke);
+            } else {
+                c = c.right(px(inset)).border_r(stroke);
+            }
+            match (top, left) {
+                (true, true) => c.rounded_tl(radius),
+                (true, false) => c.rounded_tr(radius),
+                (false, true) => c.rounded_bl(radius),
+                (false, false) => c.rounded_br(radius),
+            }
+        };
+
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .size(px(size))
+            .rounded(px((size * 0.26).round()))
+            .bg(rgb(p.primary))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px((size * 0.46).round()))
+                    .font_family("Segoe UI Symbol")
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(p.primary_fg))
+                    .child("↔"),
+            )
+            .child(corner(true, true))
+            .child(corner(true, false))
+            .child(corner(false, true))
+            .child(corner(false, false))
+    }
+
+    /// 渲染一个键盘按键样式的标签。
+    fn render_kbd(&self, label: &str) -> gpui::Div {
+        let p = self.palette();
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(23.0))
+            .px(px(7.0))
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.muted))
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .font_family("Consolas")
+            .text_color(rgb(p.fg))
             .child(label.to_string())
     }
 
-    /// 渲染添加规则向导。
-    fn render_wizard(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let wizard = self.wizard.as_ref()?;
-
-        let mut list = div()
-            .id("wizard-list")
+    /// 渲染一张卡片容器。
+    fn card(&self) -> gpui::Div {
+        let p = self.palette();
+        div()
             .flex()
             .flex_col()
-            .gap_1()
-            .overflow_y_scroll()
-            .max_h(px(200.0));
-        match wizard.step {
-            WizardStep::PickProcess => {
-                if wizard.processes.is_empty() {
-                    list = list.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child("没有找到正在运行的进程"),
-                    );
-                }
-                for (index, name) in wizard.processes.iter().enumerate() {
-                    list = list.child(
-                        div()
-                            .id(("wizard-process", index))
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_sm()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(BORDER)))
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.pick_process(index);
-                                cx.notify();
-                            }))
-                            .child(name.clone()),
-                    );
-                }
-            }
-            WizardStep::PickSize => {
-                for (index, &(width, height)) in wizard.sizes.iter().enumerate() {
-                    list = list.child(
-                        div()
-                            .id(("wizard-size", index))
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_sm()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(BORDER)))
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.pick_size(index);
-                                cx.notify();
-                            }))
-                            .child(format!("{width}×{height}")),
-                    );
-                }
-            }
-        }
-
-        let hint = match wizard.step {
-            WizardStep::PickProcess => "第一步：点击选择目标进程",
-            WizardStep::PickSize => "第二步：点击选择目标分辨率",
-        };
-        Some(
-            self.render_section("添加规则")
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child(hint.to_string()),
-                )
-                .child(list)
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(self.render_button(
-                            "wizard-refresh",
-                            "刷新进程列表",
-                            ACCENT,
-                            cx,
-                            |this, cx| {
-                                this.open_wizard();
-                                cx.notify();
-                            },
-                        ))
-                        .child(self.render_button(
-                            "wizard-cancel",
-                            "取消",
-                            GRAY,
-                            cx,
-                            |this, cx| {
-                                this.wizard = None;
-                                cx.notify();
-                            },
-                        )),
-                ),
-        )
+            .bg(rgb(p.card))
+            .border_1()
+            .border_color(rgb(p.border))
+            .rounded(px(10.0))
+            .shadow_xs()
     }
 
-    /// 渲染规则列表。
-    fn render_rules(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut section = self.render_section("规则");
-        if self.rules.rules.is_empty() {
-            section = section.child(
+    /// 渲染页面标题与说明。
+    fn page_head(&self, title: &str, desc: &str) -> gpui::Div {
+        let p = self.palette();
+        div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(MUTED))
-                    .child("还没有规则。点击“添加规则”，从正在运行的进程中选择目标程序。"),
-            );
-        }
-        for (index, rule) in self.rules.rules.iter().enumerate() {
-            let refresh = match rule.refresh {
-                RefreshPolicy::Match => "跟随桌面刷新率".to_string(),
-                RefreshPolicy::Fixed(value) => format!("刷新率 {value} Hz"),
-            };
-            let state_label = if rule.enabled { "停用" } else { "启用" };
-            let row = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .py_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .child(div().text_sm().child(rule.process.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(format!("{}×{}，{refresh}", rule.width, rule.height)),
-                        ),
-                )
-                .child(self.render_button(
-                    ("rule-toggle", index),
-                    state_label,
-                    if rule.enabled { GRAY } else { GREEN },
-                    cx,
-                    move |this, cx| {
-                        this.set_rule_enabled(index, !this.rules.rules[index].enabled);
-                        cx.notify();
-                    },
-                ))
-                .child(self.render_button(
-                    ("rule-remove", index),
-                    "删除",
-                    RED,
-                    cx,
-                    move |this, cx| {
-                        this.remove_rule(index);
-                        cx.notify();
-                    },
-                ));
-            section = section.child(row);
-        }
-        section = section.child(div().flex().gap_2().child(self.render_button(
-            "rule-add",
-            "添加规则",
-            ACCENT,
-            cx,
-            |this, cx| {
-                this.open_wizard();
-                this.notice = None;
-                cx.notify();
-            },
-        )));
-        if let Some(wizard) = self.render_wizard(cx) {
-            section = section.child(wizard);
-        }
-        section
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(p.muted_fg))
+                            .line_height(px(20.0))
+                            .child(desc.to_string()),
+                    ),
+            )
     }
-}
 
-impl Render for ResMatchApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pause_label = if self.monitor.state() == State::Paused {
-            "继续"
-        } else {
-            "暂停"
-        };
-
-        let mut logs = div()
-            .id("logs")
+    /// 渲染卡片标题区（标题 + 说明）。
+    fn card_head(&self, title: &str, desc: &str) -> gpui::Div {
+        let p = self.palette();
+        div()
             .flex()
             .flex_col()
-            .gap_0p5()
-            .p_3()
-            .rounded_md()
-            .bg(rgb(BG))
-            .overflow_y_scroll()
-            .max_h(px(180.0));
-        if self.logs.is_empty() {
-            logs = logs.child(div().text_xs().text_color(rgb(MUTED)).child("暂无日志"));
-        }
-        for line in &self.logs {
-            logs = logs.child(div().text_xs().text_color(rgb(MUTED)).child(line.clone()));
-        }
+            .gap(px(4.0))
+            .px(px(20.0))
+            .pt(px(18.0))
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_string()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.muted_fg))
+                    .line_height(px(19.0))
+                    .child(desc.to_string()),
+            )
+    }
 
-        let autostart_label = if self.rules.settings.autostart {
-            "开机自动启动：已开启（点击关闭）"
-        } else {
-            "开机自动启动：已关闭（点击开启）"
+    /// 渲染状态徽章。
+    fn render_status_badge(&self) -> impl IntoElement {
+        let p = self.palette();
+        let state = self.monitor.state();
+        let (bg, fg, border, dot) = match state {
+            State::Idle => (p.success_soft, p.success_text, p.success_border, p.success),
+            State::Applied => (p.primary, p.primary_fg, p.primary, p.primary_fg),
+            State::Paused => (p.muted, p.muted_fg, p.muted, p.muted_fg),
         };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .h(px(27.0))
+            .px(px(11.0))
+            .flex_none()
+            .rounded(px(999.0))
+            .border_1()
+            .border_color(rgb(border))
+            .bg(rgb(bg))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(fg))
+            .child(div().size(px(7.0)).rounded(px(999.0)).bg(rgb(dot)))
+            .child(self.status_text())
+    }
 
-        let mut root = div()
-            .id("root")
+    // ---------- 侧栏 ----------
+
+    /// 渲染一个导航项。
+    fn render_nav_item(
+        &self,
+        page: Page,
+        label: &str,
+        count: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette();
+        let active = self.page == page;
+        let item = div()
+            .id(("nav", page as usize))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(34.0))
+            .px(px(10.0))
+            .rounded(px(7.0))
+            .border_1()
+            .text_size(px(13.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.page = page;
+                cx.notify();
+            }))
+            .child(div().flex_1().child(label.to_string()));
+        let item = if active {
+            item.bg(rgb(p.card))
+                .border_color(rgb(p.border))
+                .text_color(rgb(p.fg))
+                .font_weight(FontWeight::SEMIBOLD)
+                .shadow_xs()
+        } else {
+            let hover = p.hover;
+            item.bg(rgb(p.sidebar))
+                .border_color(rgb(p.sidebar))
+                .text_color(rgb(p.muted_fg))
+                .font_weight(FontWeight::MEDIUM)
+                .hover(move |style| style.bg(rgb(hover)))
+        };
+        match count {
+            Some(n) => item.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(18.0))
+                    .px(px(6.0))
+                    .rounded(px(999.0))
+                    .bg(rgb(p.muted))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(p.muted_fg))
+                    .child(n.to_string()),
+            ),
+            None => item,
+        }
+    }
+
+    /// 渲染侧栏底部的状态卡。
+    fn render_side_status(&self) -> gpui::Div {
+        let p = self.palette();
+        let state = self.monitor.state();
+        let (dot_bg, dot_border, label_color) = match state {
+            State::Idle => (p.success, p.success, p.success_text),
+            State::Applied => (p.fg, p.fg, p.fg),
+            State::Paused => (p.card, p.muted_fg, p.muted_fg),
+        };
+        div()
             .flex()
             .flex_col()
-            .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .py_4()
-            .px_4()
-            .gap_3()
-            .overflow_y_scroll();
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.card))
+            .shadow_xs()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(7.0))
+                            .rounded(px(999.0))
+                            .border_1()
+                            .border_color(rgb(dot_border))
+                            .bg(rgb(dot_bg)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(label_color))
+                            .child(self.status_text()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .line_height(px(15.0))
+                    .text_color(rgb(p.muted_fg))
+                    .child(self.side_status_desc()),
+            )
+    }
 
-        root = root
+    /// 渲染侧栏。
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .bg(rgb(p.sidebar))
+            .border_r_1()
+            .border_color(rgb(p.border))
+            .px(px(12.0))
+            .pt(px(14.0))
+            .pb(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(6.0))
+                    .pb(px(14.0))
+                    .child(self.render_logo(30.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("ResMatch"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(p.muted_fg))
+                                    .child("分辨率自动匹配"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .pt(px(4.0))
+                    .pb(px(6.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.muted_fg))
+                    .child("导航"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(self.render_nav_item(Page::Overview, "概览", None, cx))
+                    .child(self.render_nav_item(
+                        Page::Rules,
+                        "规则",
+                        Some(self.rules.rules.len()),
+                        cx,
+                    ))
+                    .child(self.render_nav_item(Page::Logs, "日志", None, cx))
+                    .child(self.render_nav_item(Page::Settings, "设置", None, cx)),
+            )
+            .child(div().flex_1())
+            .child(self.render_side_status())
+    }
+
+    // ---------- 概览页 ----------
+
+    /// 渲染概览页中的三栏统计。
+    fn render_overview_stats(&self) -> gpui::Div {
+        let p = self.palette();
+        let (mode_text, hz_text, mode_sub) = match &self.current_mode {
+            Ok(mode) => (
+                format!("{} × {}", mode.width, mode.height),
+                format!("{} Hz", mode.refresh),
+                format!(
+                    "主显示器 · {} × {} @ {} Hz",
+                    mode.width, mode.height, mode.refresh
+                ),
+            ),
+            Err(err) => (
+                "无法读取".to_string(),
+                "—".to_string(),
+                format!("无法读取：{err}"),
+            ),
+        };
+        let matched_text = self.matched.clone().unwrap_or_else(|| "无".to_string());
+        let matched_sub = if self.matched.is_some() {
+            "目标进程运行中 · 桌面已按规则切换"
+        } else if self.monitor.state() == State::Paused {
+            "已暂停检测"
+        } else {
+            "当前没有目标进程在运行"
+        };
+        let (restore_title, restore_sub) = if self.monitor.restore_owed() {
+            ("等待恢复", "已记录原分辨率，目标进程退出后自动恢复")
+        } else if self.monitor.state() == State::Paused {
+            ("桌面未被改动", "已暂停，桌面保持当前设置")
+        } else {
+            ("桌面未被改动", "切换前会记录原分辨率，退出后自动恢复")
+        };
+
+        let stat_label = |text: &str| {
+            div()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.muted_fg))
+                .child(text.to_string())
+        };
+        let stat_sub = |text: String| {
+            div()
+                .text_size(px(12.0))
+                .line_height(px(17.0))
+                .text_color(rgb(p.muted_fg))
+                .child(text)
+        };
+
+        div()
+            .flex()
+            .bg(rgb(p.bg))
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(6.0))
+                    .p(px(18.0))
+                    .border_r_1()
+                    .border_color(rgb(p.border))
+                    .child(stat_label("桌面显示模式"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(19.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(mode_text),
+                            )
+                            .child(self.render_chip(hz_text)),
+                    )
+                    .child(stat_sub(mode_sub)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(6.0))
+                    .p(px(18.0))
+                    .border_r_1()
+                    .border_color(rgb(p.border))
+                    .child(stat_label("命中的规则"))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family("Consolas")
+                            .child(matched_text),
+                    )
+                    .child(stat_sub(matched_sub.to_string())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(6.0))
+                    .p(px(18.0))
+                    .child(stat_label("恢复状态"))
+                    .child(
+                        div()
+                            .text_size(px(15.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(restore_title),
+                    )
+                    .child(stat_sub(restore_sub.to_string())),
+            )
+    }
+
+    /// 渲染概览页。
+    fn render_overview(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette();
+        let state = self.monitor.state();
+        let (orb_bg, orb_border, orb_dot, heading_color) = match state {
+            State::Idle => (p.success_soft, p.success_border, p.success, p.success_text),
+            State::Applied => (p.primary, p.primary, p.primary_fg, p.fg),
+            State::Paused => (p.muted, p.border, p.muted_fg, p.muted_fg),
+        };
+        let pause_label = if state == State::Paused {
+            "继续监听"
+        } else {
+            "暂停监听"
+        };
+
+        let status_card = self
+            .card()
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(20.0))
+                    .p(px(22.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
-                            .child(div().text_lg().child("ResMatch"))
-                            .child(self.render_status_pill()),
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(44.0))
+                                    .flex_none()
+                                    .rounded(px(999.0))
+                                    .border_1()
+                                    .border_color(rgb(orb_border))
+                                    .bg(rgb(orb_bg))
+                                    .child(
+                                        div().size(px(10.0)).rounded(px(999.0)).bg(rgb(orb_dot)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(20.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(heading_color))
+                                            .child(self.status_text()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .text_color(rgb(p.muted_fg))
+                                            .child(self.status_desc()),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
-                            .gap_2()
+                            .items_center()
+                            .gap(px(8.0))
                             .child(self.render_button(
                                 "toggle-pause",
                                 pause_label,
-                                ACCENT,
+                                ButtonKind::Success,
                                 cx,
                                 |this, cx| this.toggle_pause(cx),
                             ))
                             .child(self.render_button(
                                 "restore",
                                 "立即恢复",
-                                ORANGE,
+                                ButtonKind::Outline,
                                 cx,
                                 |this, cx| this.restore_and_pause(cx),
                             ))
                             .child(self.render_button(
                                 "hide",
                                 "隐藏到托盘",
-                                GRAY,
+                                ButtonKind::Ghost,
                                 cx,
                                 |_this, cx| {
                                     crate::window_ctl::hide_window(cx);
@@ -636,70 +1118,1043 @@ impl Render for ResMatchApp {
                             )),
                     ),
             )
-            .child(if let Some(notice) = &self.notice {
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(BORDER))
-                    .text_sm()
-                    .child(notice.clone())
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            });
+            .child(self.render_overview_stats());
 
-        root = root
-            .child(
-                self.render_section("当前状态")
-                    .child(self.render_info(
-                        "桌面显示模式",
-                        match &self.current_mode {
-                            Ok(mode) => mode.to_string(),
-                            Err(err) => format!("无法读取：{err}"),
-                        },
-                    ))
-                    .child(self.render_info(
-                        "命中的规则",
-                        self.matched.clone().unwrap_or_else(|| "无".to_string()),
-                    ))
-                    .child(self.render_info(
-                        "恢复状态",
-                        if self.monitor.restore_owed() {
-                            "桌面已切换，等待恢复"
-                        } else {
-                            "桌面未被改动"
-                        },
-                    )),
-            )
-            .child(self.render_rules(cx))
-            .child(
-                self.render_section("设置")
+        // 最近活动：取最后 4 条日志，按时间倒序
+        let mut activity = div()
+            .flex()
+            .flex_col()
+            .px(px(20.0))
+            .pt(px(6.0))
+            .pb(px(10.0));
+        let recent: Vec<&String> = self.logs.iter().rev().take(4).collect();
+        if recent.is_empty() {
+            activity = activity.child(
+                div()
+                    .py(px(16.0))
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.muted_fg))
+                    .child("暂无日志"),
+            );
+        }
+        for line in recent {
+            let (time, msg) = split_log_line(line);
+            activity = activity.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(12.0))
+                    .py(px(9.0))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child("关闭窗口后程序继续在后台运行，通过托盘菜单退出。"),
+                            .w(px(56.0))
+                            .flex_none()
+                            .font_family("Consolas")
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.muted_fg))
+                            .child(time),
                     )
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child("全局热键 Ctrl+Alt+R：恢复分辨率并暂停。"),
-                    )
-                    .child(self.render_button(
-                        "autostart",
-                        autostart_label,
-                        ACCENT,
+                            .flex_1()
+                            .text_size(px(12.5))
+                            .line_height(px(18.0))
+                            .child(msg),
+                    ),
+            );
+        }
+
+        let activity_card = self
+            .card()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(self.card_head("最近活动", "最新的切换与恢复记录。"))
+                    .child(div().pt(px(16.0)).pr(px(14.0)).child(self.render_button(
+                        "goto-logs",
+                        "全部日志 →",
+                        ButtonKind::Ghost,
                         cx,
                         |this, cx| {
-                            this.set_autostart(!this.rules.settings.autostart);
+                            this.page = Page::Logs;
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .child(activity);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(
+                self.page_head("概览", "查看当前监听状态与桌面显示模式。")
+                    .child(self.render_status_badge()),
+            )
+            .child(status_card)
+            .child(activity_card)
+    }
+
+    // ---------- 规则页 ----------
+
+    /// 渲染规则列表中的一行。
+    fn render_rule_row(&self, index: usize, rule: &Rule, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette();
+        let refresh = match rule.refresh {
+            RefreshPolicy::Match => "跟随桌面刷新率".to_string(),
+            RefreshPolicy::Fixed(value) => format!("刷新率 {value} Hz"),
+        };
+        let meta = format!("{} × {}  ·  {refresh}", rule.width, rule.height);
+        let name_color = if rule.enabled { p.fg } else { p.muted_fg };
+        let icon_color = if rule.enabled { p.fg } else { p.muted_fg };
+        let disabled_tag = if rule.enabled {
+            div().hidden()
+        } else {
+            self.render_chip("已停用")
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .py(px(14.0))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(36.0))
+                    .flex_none()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.muted))
+                    .child(
+                        div()
+                            .size(px(12.0))
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(rgb(icon_color)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(name_color))
+                                    .child(rule.process.clone()),
+                            )
+                            .child(disabled_tag),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(p.muted_fg))
+                            .child(meta),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(self.render_switch(
+                        ("rule-toggle", index),
+                        rule.enabled,
+                        cx,
+                        move |this, cx| {
+                            let enabled = this
+                                .rules
+                                .rules
+                                .get(index)
+                                .map(|rule| !rule.enabled)
+                                .unwrap_or(false);
+                            this.set_rule_enabled(index, enabled);
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.render_button(
+                        ("rule-remove", index),
+                        "删除",
+                        ButtonKind::Ghost,
+                        cx,
+                        move |this, cx| {
+                            this.remove_rule(index);
                             cx.notify();
                         },
                     )),
             )
-            .child(self.render_section("最近日志").child(logs));
+    }
 
+    /// 渲染规则页。
+    fn render_rules_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette();
+        let mut list = div().flex().flex_col().px(px(20.0)).pt(px(6.0)).pb(px(6.0));
+        if self.rules.rules.is_empty() {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.0))
+                    .mt(px(12.0))
+                    .mb(px(12.0))
+                    .py(px(34.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .text_size(px(13.0))
+                    .text_color(rgb(p.muted_fg))
+                    .child("还没有规则。")
+                    .child("点击右上角“添加规则”，从正在运行的进程中选择目标程序。"),
+            );
+        }
+        for (index, rule) in self.rules.rules.iter().enumerate() {
+            list = list.child(self.render_rule_row(index, rule, cx));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(
+                self.page_head(
+                    "规则",
+                    "管理进程与目标分辨率的映射关系。同时命中多条时，使用列表中靠前的已启用规则。",
+                )
+                .child(self.render_button(
+                    "rule-add",
+                    "＋ 添加规则",
+                    ButtonKind::Primary,
+                    cx,
+                    |this, cx| {
+                        this.notice = None;
+                        this.open_wizard();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                self.card().overflow_hidden().child(list).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .px(px(20.0))
+                        .py(px(13.0))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.bg))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(p.muted_fg))
+                                .child("规则保存在 %APPDATA%\\ResMatch\\config.toml"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(p.muted_fg))
+                                .child("刷新率默认跟随桌面"),
+                        ),
+                ),
+            )
+    }
+
+    // ---------- 日志页 ----------
+
+    /// 渲染日志页。
+    fn render_logs_page(&self) -> gpui::Div {
+        let p = self.palette();
+        let mut lines = div()
+            .id("log-scroll")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .h(px(440.0))
+            .overflow_y_scroll()
+            .px(px(20.0))
+            .py(px(12.0));
+        if self.logs.is_empty() {
+            lines = lines.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.muted_fg))
+                    .child("暂无日志"),
+            );
+        }
+        for line in &self.logs {
+            let (time, msg) = split_log_line(line);
+            lines = lines.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(14.0))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .child(
+                        div()
+                            .w(px(60.0))
+                            .flex_none()
+                            .font_family("Consolas")
+                            .text_size(px(12.0))
+                            .line_height(px(19.0))
+                            .text_color(rgb(p.muted_fg))
+                            .child(time),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family("Consolas")
+                            .text_size(px(12.0))
+                            .line_height(px(19.0))
+                            .child(msg),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(
+                self.page_head("日志", "记录最近 7 天的进程检测、分辨率切换与恢复事件。")
+                    .child(self.render_chip("保留 7 天")),
+            )
+            .child(
+                self.card()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .px(px(20.0))
+                            .py(px(14.0))
+                            .border_b_1()
+                            .border_color(rgb(p.border))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("日志输出"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.muted_fg))
+                                            .child("实时"),
+                                    ),
+                            )
+                            .child(self.render_chip(format!("共 {} 条", self.logs.len()))),
+                    )
+                    .child(lines),
+            )
+    }
+
+    // ---------- 设置页 ----------
+
+    /// 渲染设置页中的一行：标题、说明与右侧控件。
+    fn render_setting_row(&self, title: &str, desc: &str, control: impl IntoElement) -> gpui::Div {
+        let p = self.palette();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(18.0))
+            .py(px(13.0))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(rgb(p.muted_fg))
+                            .child(desc.to_string()),
+                    ),
+            )
+            .child(control)
+    }
+
+    /// 渲染本地数据的一行：名称、说明与路径。
+    fn render_path_row(&self, label: &str, desc: &str, path: &str) -> gpui::Div {
+        let p = self.palette();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .py(px(11.0))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.muted_fg))
+                            .child(desc.to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.muted))
+                    .font_family("Consolas")
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.muted_fg))
+                    .child(path.to_string()),
+            )
+    }
+
+    /// 渲染设置页。
+    fn render_settings_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette();
+        let autostart = self.rules.settings.autostart;
+
+        let appearance_card = self
+            .card()
+            .child(self.card_head("外观", "黑白单色主题，可随时切换明暗。"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(20.0))
+                    .pt(px(10.0))
+                    .pb(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(18.0))
+                            .py(px(13.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("深色模式"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(p.muted_fg))
+                                            .child("使用深色界面配色"),
+                                    ),
+                            )
+                            .child(self.render_switch(
+                                "theme-switch",
+                                self.dark,
+                                cx,
+                                |this, cx| {
+                                    this.dark = !this.dark;
+                                    cx.notify();
+                                },
+                            )),
+                    ),
+            );
+
+        let behavior_card = self
+            .card()
+            .child(self.card_head("启动与行为", "程序常驻后台，仅在托盘菜单中退出。"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(20.0))
+                    .pt(px(10.0))
+                    .pb(px(16.0))
+                    .child(self.render_setting_row(
+                        "开机自动启动",
+                        "登录 Windows 后在后台启动并开始监听",
+                        self.render_switch("autostart", autostart, cx, |this, cx| {
+                            let enabled = !this.rules.settings.autostart;
+                            this.set_autostart(enabled);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.render_setting_row(
+                        "关闭主窗口时",
+                        "程序继续在后台运行，不中断监听",
+                        self.render_chip("隐藏到托盘"),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(18.0))
+                            .pt(px(13.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("单实例"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(p.muted_fg))
+                                            .child("同一时间只允许一个 ResMatch 实例运行"),
+                                    ),
+                            )
+                            .child(self.render_chip("已启用")),
+                    ),
+            );
+
+        let hotkey_card = self
+            .card()
+            .child(self.card_head("全局热键", "在任意界面下可用，立即恢复分辨率并暂停监听。"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(18.0))
+                    .px(px(20.0))
+                    .pt(px(12.0))
+                    .pb(px(18.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("恢复分辨率并暂停"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(p.muted_fg))
+                                    .child("切换后用于快速回到桌面原分辨率"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(self.render_kbd("Ctrl"))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(p.muted_fg))
+                                    .child("+"),
+                            )
+                            .child(self.render_kbd("Alt"))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(p.muted_fg))
+                                    .child("+"),
+                            )
+                            .child(self.render_kbd("R")),
+                    ),
+            );
+
+        let data_card = self
+            .card()
+            .child(self.card_head("本地数据", "所有配置与记录都保存在本机，不访问网络。"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(20.0))
+                    .pt(px(10.0))
+                    .pb(px(14.0))
+                    .child(self.render_path_row(
+                        "配置文件",
+                        "规则与开关设置",
+                        "%APPDATA%\\ResMatch\\config.toml",
+                    ))
+                    .child(self.render_path_row(
+                        "状态文件",
+                        "尚未恢复的显示模式记录",
+                        "%APPDATA%\\ResMatch\\state.json",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .pt(px(11.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("日志目录"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.muted_fg))
+                                            .child("按天写入，保留最近 7 天"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px(px(7.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .bg(rgb(p.muted))
+                                    .font_family("Consolas")
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.muted_fg))
+                                    .child("%APPDATA%\\ResMatch\\logs\\"),
+                            ),
+                    ),
+            );
+
+        let about_card = self.card().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .p(px(18.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(self.render_logo(34.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("ResMatch"),
+                                )
+                                .child(
+                                    div().text_size(px(12.0)).text_color(rgb(p.muted_fg)).child(
+                                        "按进程自动切换屏幕分辨率 · 不访问网络，不上传任何数据",
+                                    ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(self.render_chip("v0.1.0"))
+                        .child(self.render_chip("Windows 10/11")),
+                ),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(self.page_head("设置", "启动行为、快捷键与本地数据位置。"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .w(px(660.0))
+                    .child(appearance_card)
+                    .child(behavior_card)
+                    .child(hotkey_card)
+                    .child(data_card)
+                    .child(about_card),
+            )
+    }
+
+    // ---------- 提示条与弹窗 ----------
+
+    /// 渲染操作反馈提示条。
+    fn render_notice(&self) -> Option<gpui::Div> {
+        let notice = self.notice.as_ref()?;
+        let p = self.palette();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(9.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(rgb(p.border))
+                .bg(rgb(p.muted))
+                .text_size(px(12.5))
+                .text_color(rgb(p.fg))
+                .child(notice.clone()),
+        )
+    }
+
+    /// 渲染添加规则弹窗。
+    fn render_wizard(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let wizard = self.wizard.as_ref()?;
+        let p = self.palette();
+
+        let (hint, step1_active, step2_active) = match wizard.step {
+            WizardStep::PickProcess => ("第一步：选择要监听的目标进程", true, false),
+            WizardStep::PickSize => ("第二步：选择目标分辨率", false, true),
+        };
+        let step_dot = |number: &str, active: bool| {
+            let (bg, fg, border) = if active {
+                (p.primary, p.primary_fg, p.primary)
+            } else {
+                (p.card, p.muted_fg, p.border)
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.0))
+                .rounded(px(999.0))
+                .border_1()
+                .border_color(rgb(border))
+                .bg(rgb(bg))
+                .text_size(px(11.0))
+                .text_color(rgb(fg))
+                .child(number.to_string())
+        };
+        let step_label = |text: &str, active: bool| {
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(if active { p.fg } else { p.muted_fg }))
+                .child(text.to_string())
+        };
+        let steps = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .mb(px(14.0))
+            .child(step_dot("1", step1_active))
+            .child(step_label("选择进程", step1_active))
+            .child(div().w(px(20.0)).h(px(1.0)).bg(rgb(p.border)))
+            .child(step_dot("2", step2_active))
+            .child(step_label("选择分辨率", step2_active));
+
+        let mut list = div()
+            .id("wizard-list")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(5.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(rgb(p.border))
+            .max_h(px(230.0))
+            .overflow_y_scroll();
+        match wizard.step {
+            WizardStep::PickProcess => {
+                if wizard.processes.is_empty() {
+                    list = list.child(
+                        div()
+                            .py(px(16.0))
+                            .w_full()
+                            .text_center()
+                            .text_size(px(12.5))
+                            .text_color(rgb(p.muted_fg))
+                            .child("没有找到正在运行的进程"),
+                    );
+                }
+                for (index, name) in wizard.processes.iter().enumerate() {
+                    let hover = p.hover;
+                    list = list.child(
+                        div()
+                            .id(("wizard-process", index))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(hover)))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.pick_process(index);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .font_family("Consolas")
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.muted_fg))
+                                            .child("正在运行"),
+                                    ),
+                            ),
+                    );
+                }
+            }
+            WizardStep::PickSize => {
+                for (index, &(width, height)) in wizard.sizes.iter().enumerate() {
+                    let hover = p.hover;
+                    list = list.child(
+                        div()
+                            .id(("wizard-size", index))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(hover)))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.pick_size(index);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .font_family("Consolas")
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(format!("{width} × {height}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.muted_fg))
+                                            .child("刷新率跟随桌面"),
+                                    ),
+                            ),
+                    );
+                }
+            }
+        }
+
+        let mut footer = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(22.0))
+            .pt(px(14.0))
+            .pb(px(18.0));
+        if wizard.step == WizardStep::PickSize {
+            footer = footer.child(self.render_button(
+                "wizard-back",
+                "上一步",
+                ButtonKind::Ghost,
+                cx,
+                |this, cx| {
+                    this.wizard_back();
+                    cx.notify();
+                },
+            ));
+        }
+        footer = footer.child(div().flex_1()).child(self.render_button(
+            "wizard-cancel",
+            "取消",
+            ButtonKind::Outline,
+            cx,
+            |this, cx| {
+                this.wizard = None;
+                cx.notify();
+            },
+        ));
+
+        let dialog = div()
+            .flex()
+            .flex_col()
+            .w(px(440.0))
+            .bg(rgb(p.card))
+            .border_1()
+            .border_color(rgb(p.border))
+            .rounded(px(12.0))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .px(px(22.0))
+                    .pt(px(20.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("添加规则"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(p.muted_fg))
+                                    .child(hint),
+                            ),
+                    )
+                    .child(self.render_button(
+                        "wizard-close",
+                        "关闭",
+                        ButtonKind::Ghost,
+                        cx,
+                        |this, cx| {
+                            this.wizard = None;
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(22.0))
+                    .pt(px(16.0))
+                    .child(steps)
+                    .child(list),
+            )
+            .child(footer);
+
+        Some(
+            div()
+                .id("wizard-overlay")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(OVERLAY))
+                .occlude()
+                .child(dialog),
+        )
+    }
+}
+
+impl Render for ResMatchApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+
+        let mut main = div()
+            .id("main-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .overflow_y_scroll()
+            .px(px(CONTENT_PADDING_X))
+            .pt(px(26.0))
+            .pb(px(32.0))
+            .gap(px(20.0));
+        if let Some(notice) = self.render_notice() {
+            main = main.child(notice);
+        }
+        let page = match self.page {
+            Page::Overview => self.render_overview(cx),
+            Page::Rules => self.render_rules_page(cx),
+            Page::Logs => self.render_logs_page(),
+            Page::Settings => self.render_settings_page(cx),
+        };
+        main = main.child(page);
+
+        let mut root = div()
+            .id("root")
+            .relative()
+            .flex()
+            .size_full()
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.fg))
+            .font_family("Microsoft YaHei UI")
+            .child(self.render_sidebar(cx))
+            .child(main);
+        if let Some(overlay) = self.render_wizard(cx) {
+            root = root.child(overlay);
+        }
         root
     }
 }
@@ -712,18 +2167,27 @@ fn unique_sizes(modes: &[DisplayMode]) -> Vec<(u32, u32)> {
     sizes
 }
 
-/// 把颜色略微调亮，用作按钮悬停时的颜色。
-fn lighten(color: u32) -> u32 {
-    let channel = |shift: u32| -> u32 {
-        let value = (color >> shift) & 0xff;
-        (value + 40).min(0xff)
-    };
-    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+/// 把日志行拆为“时间”和“内容”两段。
+///
+/// 日志格式为 `[HH:MM:SS LEVEL target] 内容`；不符合该格式时时间留空，
+/// 内容原样返回。
+fn split_log_line(line: &str) -> (String, String) {
+    if let Some(rest) = line.strip_prefix('[') {
+        if let Some((head, body)) = rest.split_once("] ") {
+            // 日志头为“日期 时间 级别 目标”，时间取形如 HH:MM:SS 的那一段
+            let time = head
+                .split_whitespace()
+                .find(|part| part.matches(':').count() == 2)
+                .unwrap_or("");
+            return (time.to_string(), body.to_string());
+        }
+    }
+    (String::new(), line.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{lighten, unique_sizes};
+    use super::{split_log_line, unique_sizes};
     use resmatch_core::display::DisplayMode;
 
     #[test]
@@ -754,8 +2218,16 @@ mod tests {
     }
 
     #[test]
-    fn 调亮颜色时各通道不超过上限() {
-        assert_eq!(lighten(0x000000), 0x282828);
-        assert_eq!(lighten(0xffffff), 0xffffff);
+    fn 拆分日志行时取出时间与内容() {
+        let (time, msg) = split_log_line("[2026-12-23 20:18:02 INFO resmatch] 程序已启动");
+        assert_eq!(time, "20:18:02");
+        assert_eq!(msg, "程序已启动");
+    }
+
+    #[test]
+    fn 不符合格式的日志原样作为内容() {
+        let (time, msg) = split_log_line("纯文本日志");
+        assert_eq!(time, "");
+        assert_eq!(msg, "纯文本日志");
     }
 }

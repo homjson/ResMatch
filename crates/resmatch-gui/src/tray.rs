@@ -19,10 +19,15 @@ use crate::window_ctl;
 /// 托盘图标的边长，单位为像素。
 const ICON_SIZE: u32 = 32;
 
-/// 托盘图标在各种状态下的颜色。
-const COLOR_IDLE: [u8; 3] = [0x4c, 0xaf, 0x50];
+/// 托盘图形蒙版（32×32 单通道透明度），由 `tools/gen_icons.py` 生成。
+///
+/// 图形为「四角取景框 + 水平双向箭头」，按状态着色后生成托盘图标。
+const TRAY_ALPHA: &[u8] = include_bytes!("../assets/tray-alpha.bin");
+
+/// 托盘图标在各种状态下的颜色（与界面状态色对应）。
+const COLOR_IDLE: [u8; 3] = [0x22, 0xc5, 0x5e];
 const COLOR_APPLIED: [u8; 3] = [0xf5, 0x9e, 0x0b];
-const COLOR_PAUSED: [u8; 3] = [0x8e, 0x8e, 0x93];
+const COLOR_PAUSED: [u8; 3] = [0x9c, 0xa3, 0xaf];
 
 /// 保存托盘与热键对象的全局状态。
 pub struct DesktopIntegration {
@@ -47,19 +52,20 @@ fn restore_hotkey() -> HotKey {
     HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyR)
 }
 
-/// 生成一个纯色圆形的托盘图标。
-fn make_icon(color: [u8; 3]) -> Icon {
-    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-    let center = (ICON_SIZE as f32 - 1.0) / 2.0;
-    let radius = ICON_SIZE as f32 / 2.0 - 1.0;
-    for y in 0..ICON_SIZE {
-        for x in 0..ICON_SIZE {
-            // 按像素到圆心的距离计算透明度，使边缘平滑
-            let distance = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
-            let alpha = (radius + 0.5 - distance).clamp(0.0, 1.0) * 255.0;
-            rgba.extend_from_slice(&[color[0], color[1], color[2], alpha as u8]);
-        }
+/// 按指定颜色把图形蒙版填充为 RGBA 像素数据。
+fn icon_rgba(color: [u8; 3]) -> Vec<u8> {
+    let capacity = (ICON_SIZE * ICON_SIZE * 4) as usize;
+    debug_assert_eq!(TRAY_ALPHA.len() * 4, capacity);
+    let mut rgba = Vec::with_capacity(capacity);
+    for &alpha in TRAY_ALPHA {
+        rgba.extend_from_slice(&[color[0], color[1], color[2], alpha]);
     }
+    rgba
+}
+
+/// 生成指定颜色的托盘图标。
+fn make_icon(color: [u8; 3]) -> Icon {
+    let rgba = icon_rgba(color);
     Icon::from_rgba(rgba, ICON_SIZE, ICON_SIZE).expect("图标数据应符合要求")
 }
 
@@ -187,17 +193,16 @@ pub fn poll_events(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        COLOR_APPLIED, COLOR_IDLE, COLOR_PAUSED, ICON_SIZE, icon_color, make_icon, tooltip,
+        COLOR_APPLIED, COLOR_IDLE, COLOR_PAUSED, ICON_SIZE, icon_color, icon_rgba, tooltip,
     };
     use resmatch_core::monitor::State;
 
     #[test]
-    fn 托盘图标为纯色圆形且边缘透明() {
-        let icon = make_icon(COLOR_IDLE);
-        let pixels = icon.rgba();
+    fn 托盘图标按图形蒙版着色且边缘透明() {
+        let pixels = icon_rgba(COLOR_IDLE);
         assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         // 中心像素完全不透明
-        let center = (ICON_SIZE / 2 * ICON_SIZE + ICON_SIZE / 2) * 4;
+        let center = ((ICON_SIZE / 2 * ICON_SIZE + ICON_SIZE / 2) * 4) as usize;
         assert_eq!(
             &pixels[center..center + 4],
             &[COLOR_IDLE[0], COLOR_IDLE[1], COLOR_IDLE[2], 255]

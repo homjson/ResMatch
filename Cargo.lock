@@ -4405,6 +4405,7 @@ name = "resmatch-gui"
 version = "0.1.0"
 dependencies = [
  "auto-launch",
+ "embed-resource",
  "global-hotkey",
  "gpui",
  "gpui_platform",
