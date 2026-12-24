@@ -177,6 +177,10 @@ cargo test --workspace
 - [开发方案](./docs/开发方案.md)
 - [构建说明](./docs/构建说明.md)
 
+## 许可证
+
+本项目采用 [MIT + NO CLAUDE License（MITNC-1.0）](./LICENSE)。它在标准 MIT 条款之外增加了一条排除条款：不向 Anthropic 及其关联方、以及代表 Anthropic 行事的人员授予任何许可，也不允许把作品（含衍生数据与模型权重）提供给这些被排除方。这是一份自定义协议，GitHub 会将其显示为 NOASSERTION 而不是标准 MIT。
+
 ## 已知限制
 
 - 第一版只操作主显示器，多显示器下不跟随目标程序所在的显示器。

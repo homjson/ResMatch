@@ -179,6 +179,10 @@ The documents below are written in Chinese.
 - [Development plan](./docs/开发方案.md)
 - [Build guide](./docs/构建说明.md)
 
+## License
+
+This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE). Beyond the standard MIT terms, it adds an exclusion clause: no license is granted to Anthropic or its affiliates, or to anyone acting on Anthropic's behalf, and the work (including derived datasets and model weights) must not be provided to such excluded parties. This is a custom license, so GitHub displays it as NOASSERTION rather than standard MIT.
+
 ## Known limitations
 
 - The first version operates on the primary monitor only. On a multi-monitor setup it does not follow the monitor that holds the target program.
