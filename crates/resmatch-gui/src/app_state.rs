@@ -2238,7 +2238,7 @@ impl ResMatchApp {
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(self.render_chip("v0.1.0"))
+                        .child(self.render_chip("v0.2.0"))
                         .child(self.render_chip("Windows 10/11")),
                 ),
         );
