@@ -1,0 +1,1504 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ResMatch — UI 稿</title>
+<style>
+  :root {
+    --radius: 0.625rem;
+    --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+    --background: #f5f5f6;
+    --foreground: #09090b;
+    --card: #ffffff;
+    --card-foreground: #09090b;
+    --popover: #ffffff;
+    --muted: #f4f4f5;
+    --muted-foreground: #71717a;
+    --border: #e4e4e7;
+    --input: #e4e4e7;
+    --primary: #18181b;
+    --primary-foreground: #fafafa;
+    --secondary: #f4f4f5;
+    --secondary-foreground: #18181b;
+    --accent: #f4f4f5;
+    --ring: #a1a1aa;
+    --overlay: rgba(9, 9, 11, 0.45);
+    --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+    --shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.08), 0 2px 4px -2px rgb(0 0 0 / 0.04);
+    --shadow-lg: 0 16px 40px -12px rgb(0 0 0 / 0.22), 0 4px 10px -4px rgb(0 0 0 / 0.10);
+  }
+  [data-theme="dark"] {
+    --background: #060607;
+    --foreground: #fafafa;
+    --card: #0c0c0f;
+    --card-foreground: #fafafa;
+    --popover: #111114;
+    --muted: #1c1c20;
+    --muted-foreground: #a1a1aa;
+    --border: #27272a;
+    --input: #27272a;
+    --primary: #fafafa;
+    --primary-foreground: #18181b;
+    --secondary: #1c1c20;
+    --secondary-foreground: #fafafa;
+    --accent: #1f1f23;
+    --ring: #52525b;
+    --overlay: rgba(0, 0, 0, 0.65);
+    --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+    --shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.5);
+    --shadow-lg: 0 16px 40px -12px rgb(0 0 0 / 0.7), 0 4px 10px -4px rgb(0 0 0 / 0.5);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background:
+      radial-gradient(1000px 500px at 50% -10%, rgb(0 0 0 / 0.035), transparent 60%),
+      var(--background);
+    color: var(--foreground);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 24px 56px;
+    transition: background-color .2s ease, color .2s ease;
+  }
+  [data-theme="dark"] body {
+    background:
+      radial-gradient(1000px 500px at 50% -10%, rgb(255 255 255 / 0.045), transparent 60%),
+      var(--background);
+  }
+  button { font-family: inherit; cursor: pointer; }
+  input { font-family: inherit; }
+
+  /* ---------- 模拟应用窗口 ---------- */
+  .window {
+    width: 100%;
+    max-width: 1060px;
+    height: 720px;
+    display: flex;
+    flex-direction: column;
+    background: var(--card);
+    color: var(--card-foreground);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 6px);
+    box-shadow: var(--shadow-lg);
+    overflow: hidden;
+    position: relative;
+  }
+  .window-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 42px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--card);
+    user-select: none;
+  }
+  .window-bar .traffic { display: flex; gap: 8px; align-items: center; }
+  .window-bar .traffic span {
+    width: 11px; height: 11px; border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--muted);
+  }
+  .window-bar .traffic span:first-child { background: var(--foreground); border-color: var(--foreground); }
+  .window-bar .caption {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    letter-spacing: .02em;
+  }
+  .window-bar .bar-actions { display: flex; align-items: center; gap: 4px; }
+
+  /* ---------- 应用外壳 ---------- */
+  .shell { flex: 1; display: flex; min-height: 0; }
+
+  /* ---------- 侧栏 ---------- */
+  .sidebar {
+    flex: none;
+    width: 204px;
+    display: flex;
+    flex-direction: column;
+    background: color-mix(in srgb, var(--muted) 62%, var(--card));
+    border-right: 1px solid var(--border);
+    padding: 14px 12px 12px;
+  }
+  .side-brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px 14px; }
+  .logo {
+    width: 30px; height: 30px;
+    border-radius: 8px;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    display: grid; place-items: center;
+    flex: none;
+  }
+  .logo svg { width: 16px; height: 16px; }
+  .side-brand .name { font-size: 14px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.2; }
+  .side-brand .sub { font-size: 11px; color: var(--muted-foreground); margin-top: 1px; }
+
+  .nav-label {
+    font-size: 11px; font-weight: 550; color: var(--muted-foreground);
+    padding: 4px 10px 6px; letter-spacing: .03em;
+  }
+  .nav { display: flex; flex-direction: column; gap: 2px; }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-size: 13.5px;
+    font-weight: 500;
+    text-align: left;
+    transition: background-color .14s ease, color .14s ease, border-color .14s ease;
+    position: relative;
+  }
+  .nav-item svg { width: 16px; height: 16px; flex: none; }
+  .nav-item:hover { background: var(--accent); color: var(--foreground); }
+  .nav-item.active {
+    background: var(--card);
+    color: var(--foreground);
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm);
+    font-weight: 560;
+  }
+  .nav-item .count {
+    margin-left: auto;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+    background: var(--muted);
+    border-radius: 999px;
+    padding: 1px 6px;
+    min-width: 20px;
+    text-align: center;
+  }
+  .nav-item.active .count { background: var(--muted); }
+
+  .side-foot { margin-top: auto; padding-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .side-status {
+    display: flex; flex-direction: column; gap: 8px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    border-radius: 8px;
+    padding: 10px 10px 9px;
+    box-shadow: var(--shadow-sm);
+  }
+  .side-status .row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 550; }
+  .side-status .desc { font-size: 11px; color: var(--muted-foreground); line-height: 1.4; }
+
+  .dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; position: relative; flex: none; }
+  .st-listening .dot::after {
+    content: ""; position: absolute; inset: -3px; border-radius: 999px;
+    border: 1px solid currentColor; opacity: .45;
+    animation: pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+  .st-paused .dot { background: transparent; border: 1.5px solid currentColor; }
+  .st-paused { color: var(--muted-foreground); }
+  .st-applied { color: var(--foreground); }
+  .st-applied .dot { background: var(--primary); }
+  @keyframes pulse {
+    0% { transform: scale(1); opacity: .5; }
+    70% { transform: scale(1.9); opacity: 0; }
+    100% { transform: scale(1.9); opacity: 0; }
+  }
+
+  /* ---------- 主内容区 ---------- */
+  .main {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    background: var(--card);
+    scrollbar-width: thin;
+    scrollbar-color: var(--ring) transparent;
+  }
+  .page { display: none; padding: 26px 32px 32px; flex-direction: column; gap: 20px; }
+  .page.active { display: flex; }
+  .page-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .page-title { font-size: 20px; font-weight: 660; letter-spacing: -0.02em; margin: 0; line-height: 1.25; }
+  .page-desc { font-size: 13px; color: var(--muted-foreground); margin: 5px 0 0; line-height: 1.5; max-width: 54ch; }
+  .page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* ---------- 通用组件 ---------- */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+  }
+  .card-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    padding: 18px 20px 0;
+  }
+  .card-title { font-size: 14px; font-weight: 620; letter-spacing: -0.01em; margin: 0; line-height: 1.35; }
+  .card-desc { font-size: 12.5px; color: var(--muted-foreground); margin: 4px 0 0; line-height: 1.5; }
+  .card-body { padding: 16px 20px 20px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    height: 36px; padding: 0 14px;
+    border-radius: calc(var(--radius) - 2px);
+    border: 1px solid transparent;
+    font-size: 13.5px; font-weight: 550; line-height: 1;
+    white-space: nowrap;
+    transition: background-color .15s ease, border-color .15s ease, opacity .15s ease, box-shadow .15s ease, transform .06s ease;
+    outline: none; user-select: none;
+  }
+  .btn:active { transform: translateY(0.5px); }
+  .btn:focus-visible { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--ring); }
+  .btn svg { width: 15px; height: 15px; flex: none; }
+  .btn-primary { background: var(--primary); color: var(--primary-foreground); }
+  .btn-primary:hover { opacity: .9; }
+  .btn-outline { background: var(--card); border-color: var(--border); color: var(--foreground); box-shadow: var(--shadow-sm); }
+  .btn-outline:hover { background: var(--accent); }
+  .btn-secondary { background: var(--secondary); color: var(--secondary-foreground); }
+  .btn-secondary:hover { opacity: .85; }
+  .btn-ghost { background: transparent; color: var(--foreground); }
+  .btn-ghost:hover { background: var(--accent); }
+  .btn-sm { height: 32px; padding: 0 11px; font-size: 13px; }
+  .btn:disabled { opacity: .45; pointer-events: none; }
+
+  .icon-btn {
+    width: 32px; height: 32px;
+    display: grid; place-items: center;
+    border-radius: 7px;
+    border: none; background: transparent;
+    color: var(--muted-foreground);
+    transition: background-color .15s ease, color .15s ease;
+  }
+  .icon-btn svg { width: 15px; height: 15px; }
+  .icon-btn:hover { background: var(--accent); color: var(--foreground); }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 27px; padding: 0 11px;
+    border-radius: 999px;
+    font-size: 12.5px; font-weight: 550; white-space: nowrap;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+  }
+  .badge.is-listening { border-color: var(--foreground); }
+  .badge.is-applied { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .badge.is-paused { background: var(--muted); color: var(--muted-foreground); border-color: transparent; }
+  .badge.is-paused .dot { background: transparent; border: 1.5px solid currentColor; }
+
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 21px; padding: 0 8px;
+    font-size: 11.5px; font-weight: 550;
+    border-radius: 5px;
+    background: var(--muted);
+    color: var(--foreground);
+    border: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* 开关 */
+  .switch {
+    position: relative;
+    width: 38px; height: 22px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--muted);
+    padding: 0;
+    transition: background-color .18s ease, border-color .18s ease;
+    flex: none;
+  }
+  .switch::after {
+    content: "";
+    position: absolute; top: 50%; left: 2px;
+    width: 16px; height: 16px; border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    transform: translateY(-50%);
+    transition: transform .18s cubic-bezier(0.3, 0.7, 0.4, 1.2), background-color .18s ease, border-color .18s ease;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  }
+  .switch[aria-checked="true"] { background: var(--primary); border-color: var(--primary); }
+  .switch[aria-checked="true"]::after { transform: translate(16px, -50%); background: var(--primary-foreground); border-color: transparent; }
+  .switch:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+  /* 分隔 */
+  .divider { height: 1px; background: var(--border); }
+
+  /* ---------- 概览页 ---------- */
+  .status-card { overflow: hidden; }
+  .status-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 20px;
+    padding: 20px 22px 18px; flex-wrap: wrap;
+  }
+  .status-id { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .orb {
+    width: 44px; height: 44px; border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--muted);
+    display: grid; place-items: center; flex: none;
+    transition: all .2s ease;
+  }
+  .orb svg { width: 19px; height: 19px; }
+  .orb.applied { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .orb.paused { color: var(--muted-foreground); }
+  .status-heading { font-size: 20px; font-weight: 660; letter-spacing: -0.02em; margin: 0; line-height: 1.2; }
+  .status-sub { font-size: 13px; color: var(--muted-foreground); margin: 4px 0 0; line-height: 1.45; }
+  .status-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .status-stats {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1fr;
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--muted) 45%, var(--card));
+  }
+  .stat { padding: 15px 22px 17px; border-right: 1px solid var(--border); min-width: 0; }
+  .stat:last-child { border-right: none; }
+  .stat-label {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 550; color: var(--muted-foreground);
+    letter-spacing: .02em; margin-bottom: 8px;
+  }
+  .stat-label svg { width: 13px; height: 13px; }
+  .stat-value { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .stat-number {
+    font-size: 19px; font-weight: 650; letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums; line-height: 1.15;
+  }
+  .stat-sub { font-size: 12px; color: var(--muted-foreground); margin-top: 6px; line-height: 1.45; }
+
+  /* 最近活动 */
+  .activity-list { padding: 6px 20px 10px; }
+  .activity-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 12.5px;
+  }
+  .activity-row:last-child { border-bottom: none; }
+  .activity-row .time {
+    font-family: var(--font-mono); font-size: 11.5px; color: var(--muted-foreground);
+    flex: none; font-variant-numeric: tabular-nums; width: 58px;
+  }
+  .activity-row .msg { color: var(--foreground); line-height: 1.45; min-width: 0; }
+  .link-btn {
+    display: inline-flex; align-items: center; gap: 4px;
+    border: none; background: transparent; padding: 0;
+    font-size: 12.5px; font-weight: 550; color: var(--muted-foreground);
+    transition: color .14s ease;
+  }
+  .link-btn:hover { color: var(--foreground); }
+  .link-btn svg { width: 13px; height: 13px; }
+  .card-head .link-btn { margin-top: 2px; }
+
+  /* ---------- 规则页 ---------- */
+  .rules-card { overflow: hidden; }
+  .rules-list { padding: 6px 20px 6px; }
+  .rule {
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .rule:last-child { border-bottom: none; }
+  .rule-icon {
+    width: 36px; height: 36px; border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--muted);
+    display: grid; place-items: center; flex: none;
+  }
+  .rule-icon svg { width: 16px; height: 16px; }
+  .rule-main { flex: 1; min-width: 0; }
+  .rule-name {
+    font-family: var(--font-mono);
+    font-size: 13px; font-weight: 600; letter-spacing: -0.01em;
+    display: flex; align-items: center; gap: 8px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .rule-name .tag {
+    font-family: var(--font-sans);
+    font-size: 10.5px; font-weight: 600;
+    color: var(--muted-foreground);
+    border: 1px solid var(--border);
+    border-radius: 4px; padding: 1px 5px; flex: none;
+  }
+  .rule-meta {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin-top: 5px;
+    font-size: 12.5px; color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .rule-meta .sep { opacity: .5; }
+  .rule.off .rule-main, .rule.off .rule-icon { opacity: .5; }
+  .rule-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+  .rules-foot {
+    padding: 13px 20px 15px;
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--muted) 40%, var(--card));
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    font-size: 12px; color: var(--muted-foreground);
+  }
+  .rules-foot code {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: var(--muted); border: 1px solid var(--border);
+    padding: 2px 6px; border-radius: 5px; color: var(--foreground);
+  }
+  .empty {
+    padding: 34px 16px;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    text-align: center;
+    color: var(--muted-foreground);
+    font-size: 13px;
+    margin: 12px 0 14px;
+    line-height: 1.6;
+  }
+
+  /* ---------- 日志页 ---------- */
+  .log-panel { overflow: hidden; display: flex; flex-direction: column; }
+  .log-toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  .log-toolbar .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .log-toolbar .title { font-size: 14px; font-weight: 620; letter-spacing: -0.01em; }
+  .live-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted-foreground); }
+  .live-tag i { width: 5px; height: 5px; border-radius: 999px; background: var(--foreground); display: inline-block; animation: blink 2s ease-in-out infinite; }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+  .log-scroll {
+    height: 448px;
+    overflow-y: auto;
+    padding: 12px 20px 16px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ring) transparent;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .log-line {
+    display: flex; gap: 14px;
+    padding: 4px 8px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 12px; line-height: 1.6;
+    transition: background-color .12s ease;
+    animation: logIn .22s ease;
+  }
+  .log-line:hover { background: var(--muted); }
+  .log-line .t { color: var(--muted-foreground); flex: none; font-variant-numeric: tabular-nums; opacity: .85; }
+  .log-line .m { color: var(--foreground); word-break: break-word; }
+  .log-line.sys .m { color: var(--muted-foreground); }
+  @keyframes logIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+  /* ---------- 设置页 ---------- */
+  .settings-stack { display: flex; flex-direction: column; gap: 16px; max-width: 660px; }
+  .setting-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 13px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .setting-row:first-child { padding-top: 2px; }
+  .setting-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .setting-label { font-size: 13.5px; font-weight: 550; }
+  .setting-desc { font-size: 12px; color: var(--muted-foreground); margin-top: 3px; line-height: 1.45; }
+  kbd {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 24px; height: 23px; padding: 0 7px;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 550;
+    color: var(--foreground); background: var(--muted);
+    border: 1px solid var(--border); border-bottom-width: 2px;
+    border-radius: 5px;
+  }
+  .kbd-group { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+  .kbd-plus { font-size: 11px; color: var(--muted-foreground); }
+  .path-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .path-row:first-child { padding-top: 2px; }
+  .path-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .path-label { font-size: 13px; font-weight: 550; }
+  .path-desc { font-size: 11.5px; color: var(--muted-foreground); margin-top: 2px; }
+  .path-row code {
+    font-family: var(--font-mono); font-size: 11.5px;
+    color: var(--muted-foreground);
+    background: var(--muted);
+    border: 1px solid var(--border);
+    padding: 3px 7px; border-radius: 5px;
+    white-space: nowrap;
+  }
+  .about-grid { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .about-left { display: flex; align-items: center; gap: 12px; }
+  .about-left .logo { width: 34px; height: 34px; border-radius: 9px; }
+  .about-name { font-size: 13.5px; font-weight: 620; }
+  .about-desc { font-size: 12px; color: var(--muted-foreground); margin-top: 2px; }
+  .about-ver { display: flex; gap: 6px; }
+
+  /* ---------- 弹窗 ---------- */
+  .overlay {
+    position: absolute; inset: 0;
+    background: var(--overlay);
+    backdrop-filter: blur(3px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px;
+    opacity: 0; pointer-events: none;
+    transition: opacity .16s ease;
+    z-index: 30;
+  }
+  .overlay.open { opacity: 1; pointer-events: auto; }
+  .dialog {
+    width: 100%; max-width: 440px;
+    background: var(--popover);
+    color: var(--card-foreground);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 2px);
+    box-shadow: var(--shadow-lg);
+    transform: translateY(6px) scale(.985);
+    transition: transform .18s cubic-bezier(0.2, 0.8, 0.3, 1);
+    overflow: hidden;
+  }
+  .overlay.open .dialog { transform: none; }
+  .dialog-head { padding: 20px 22px 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .dialog-title { font-size: 16px; font-weight: 640; letter-spacing: -0.015em; margin: 0; }
+  .dialog-desc { font-size: 13px; color: var(--muted-foreground); margin: 4px 0 0; line-height: 1.5; }
+  .dialog-body { padding: 16px 22px 6px; }
+  .steps { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .step { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted-foreground); font-weight: 550; }
+  .step .n {
+    width: 20px; height: 20px; border-radius: 999px;
+    border: 1px solid var(--border);
+    display: grid; place-items: center;
+    font-size: 11px; font-variant-numeric: tabular-nums;
+    background: var(--card);
+  }
+  .step.active { color: var(--foreground); }
+  .step.active .n { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .step.done .n { background: var(--muted); color: var(--foreground); }
+  .steps .line { flex: 0 0 20px; height: 1px; background: var(--border); }
+
+  .search-box { position: relative; margin-bottom: 10px; }
+  .search-box svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--muted-foreground); }
+  .search-box input {
+    width: 100%; height: 36px;
+    padding: 0 10px 0 32px;
+    border: 1px solid var(--input);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--foreground);
+    font-size: 13px; outline: none;
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  .search-box input::placeholder { color: var(--muted-foreground); }
+  .search-box input:focus { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 22%, transparent); }
+
+  .pick-list {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    max-height: 230px;
+    overflow-y: auto;
+    padding: 5px;
+    display: flex; flex-direction: column; gap: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ring) transparent;
+  }
+  .pick-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: none; background: transparent;
+    text-align: left; color: var(--foreground);
+    width: 100%;
+    transition: background-color .12s ease;
+  }
+  .pick-item:hover { background: var(--accent); }
+  .pick-item.selected { background: var(--muted); }
+  .pick-item .p-icon {
+    width: 26px; height: 26px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--card);
+    display: grid; place-items: center; flex: none;
+    color: var(--muted-foreground);
+  }
+  .pick-item .p-icon svg { width: 13px; height: 13px; }
+  .pick-item .p-name { font-family: var(--font-mono); font-size: 12.5px; font-weight: 550; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pick-item .p-desc { font-size: 11.5px; color: var(--muted-foreground); display: block; margin-top: 1px; }
+  .pick-item .check { margin-left: auto; opacity: 0; flex: none; }
+  .pick-item.selected .check { opacity: 1; }
+  .pick-item .check svg { width: 14px; height: 14px; }
+  .pick-empty { padding: 18px; text-align: center; font-size: 12.5px; color: var(--muted-foreground); }
+
+  .dialog-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 14px 22px 18px;
+    margin-top: 10px;
+  }
+  .dialog-foot .right { display: flex; gap: 8px; margin-left: auto; }
+
+  /* ---------- Toast ---------- */
+  .toast-host {
+    position: absolute; right: 20px; bottom: 20px;
+    display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
+    z-index: 40; pointer-events: none;
+  }
+  .toast {
+    display: flex; align-items: flex-start; gap: 10px;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-radius: 9px;
+    padding: 11px 14px;
+    font-size: 12.5px; line-height: 1.45;
+    box-shadow: var(--shadow-md);
+    max-width: 310px;
+    animation: toastIn .2s cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  .toast svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
+  .toast.out { animation: toastOut .18s ease forwards; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+  @keyframes toastOut { to { opacity: 0; transform: translateY(6px) scale(.97); } }
+
+  .mock-note {
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    margin-top: 16px;
+  }
+
+  @media (max-width: 860px) {
+    .window { height: auto; min-height: 640px; }
+    .shell { flex-direction: column; }
+    .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); padding: 10px 12px; }
+    .side-brand { padding-bottom: 10px; }
+    .nav { flex-direction: row; flex-wrap: wrap; }
+    .nav-label, .side-foot { display: none; }
+    .status-stats { grid-template-columns: 1fr; }
+    .stat { border-right: none; border-bottom: 1px solid var(--border); }
+    .stat:last-child { border-bottom: none; }
+    .page { padding: 20px; }
+  }
+</style>
+</head>
+<body>
+<div class="window">
+  <!-- 窗口标题栏 -->
+  <div class="window-bar">
+    <div class="traffic"><span></span><span></span><span></span></div>
+    <div class="caption">ResMatch</div>
+    <div class="bar-actions">
+      <button class="icon-btn" id="themeToggle" title="切换明暗主题" aria-label="切换明暗主题">
+        <svg id="iconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <svg id="iconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="shell">
+    <!-- 侧栏 -->
+    <aside class="sidebar">
+      <div class="side-brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+        </div>
+        <div>
+          <div class="name">ResMatch</div>
+          <div class="sub">分辨率自动匹配</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-page="overview">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>概览</span>
+        </button>
+        <button class="nav-item" data-page="rules">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
+          <span>规则</span>
+          <span class="count" id="ruleCount">3</span>
+        </button>
+        <button class="nav-item" data-page="logs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+          <span>日志</span>
+        </button>
+        <button class="nav-item" data-page="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>设置</span>
+        </button>
+      </nav>
+
+      <div class="side-foot">
+        <div class="side-status" id="sideStatus">
+          <div class="row st-listening" id="sideStatusRow"><span class="dot"></span><span id="sideStatusText">监听中</span></div>
+          <div class="desc" id="sideStatusDesc">每秒检测一次进程，规则命中时自动切换</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主内容 -->
+    <div class="main" id="main">
+
+      <!-- ============ 概览 ============ -->
+      <section class="page active" id="page-overview">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">概览</h1>
+            <p class="page-desc">查看当前监听状态与桌面显示模式。</p>
+          </div>
+          <span class="badge is-listening" id="statusBadge"><span class="dot"></span><span id="statusText">监听中</span></span>
+        </div>
+
+        <section class="card status-card">
+          <div class="status-top">
+            <div class="status-id">
+              <div class="orb" id="stateOrb">
+                <svg id="orbIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </div>
+              <div>
+                <h2 class="status-heading" id="heroHeading">监听中</h2>
+                <p class="status-sub" id="heroSub">规则命中时自动切换桌面分辨率，进程退出后恢复</p>
+              </div>
+            </div>
+            <div class="status-actions">
+              <button class="btn btn-secondary btn-sm" id="pauseBtn">
+                <svg id="pauseIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></svg>
+                <span id="pauseLabel">暂停监听</span>
+              </button>
+              <button class="btn btn-outline btn-sm" id="restoreBtn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                立即恢复
+              </button>
+              <button class="btn btn-ghost btn-sm" id="hideBtn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+                隐藏到托盘
+              </button>
+            </div>
+          </div>
+
+          <div class="status-stats">
+            <div class="stat">
+              <div class="stat-label">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+                桌面显示模式
+              </div>
+              <div class="stat-value">
+                <span class="stat-number" id="desktopMode">2560 × 1440</span>
+                <span class="chip" id="desktopHz">144 Hz</span>
+              </div>
+              <div class="stat-sub" id="desktopSub">主显示器 · 2560 × 1440 @ 144 Hz</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                命中的规则
+              </div>
+              <div class="stat-value">
+                <span class="stat-number" id="matchedRule" style="font-family: var(--font-mono); font-size: 16px;">无</span>
+              </div>
+              <div class="stat-sub" id="matchedSub">当前没有目标进程在运行</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+                恢复状态
+              </div>
+              <div class="stat-value">
+                <span class="stat-number" id="restoreState" style="font-size: 15.5px;">桌面未被改动</span>
+              </div>
+              <div class="stat-sub" id="restoreSub">切换前会记录原分辨率，退出后自动恢复</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">最近活动</h2>
+              <p class="card-desc">最新的切换与恢复记录。</p>
+            </div>
+            <button class="link-btn" data-goto="logs">全部日志
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+            </button>
+          </div>
+          <div class="activity-list" id="activityList"></div>
+        </section>
+      </section>
+
+      <!-- ============ 规则 ============ -->
+      <section class="page" id="page-rules">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">规则</h1>
+            <p class="page-desc">管理进程与目标分辨率的映射关系。同时命中多条时，使用列表中靠前的已启用规则。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-primary btn-sm" id="addRuleBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              添加规则
+            </button>
+          </div>
+        </div>
+
+        <section class="card rules-card">
+          <div class="rules-list" id="rulesList"></div>
+          <div class="rules-foot">
+            <span>规则保存在 <code>%APPDATA%\ResMatch\config.toml</code></span>
+            <span>刷新率默认跟随桌面</span>
+          </div>
+        </section>
+      </section>
+
+      <!-- ============ 日志 ============ -->
+      <section class="page" id="page-logs">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">日志</h1>
+            <p class="page-desc">记录最近 7 天的进程检测、分辨率切换与恢复事件。</p>
+          </div>
+          <div class="page-actions">
+            <span class="chip">保留 7 天</span>
+            <button class="btn btn-outline btn-sm" id="copyLogsBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              复制
+            </button>
+          </div>
+        </div>
+
+        <section class="card log-panel">
+          <div class="log-toolbar">
+            <div class="left">
+              <span class="title">日志输出</span>
+              <span class="live-tag"><i></i>实时</span>
+            </div>
+            <span class="chip" id="logCountChip">共 9 条</span>
+          </div>
+          <div class="log-scroll" id="logScroll"></div>
+        </section>
+      </section>
+
+      <!-- ============ 设置 ============ -->
+      <section class="page" id="page-settings">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">设置</h1>
+            <p class="page-desc">启动行为、快捷键与本地数据位置。</p>
+          </div>
+        </div>
+
+        <div class="settings-stack">
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">启动与行为</h2>
+                <p class="card-desc">程序常驻后台，仅在托盘菜单中退出。</p>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">开机自动启动</div>
+                  <div class="setting-desc">登录 Windows 后在后台启动并开始监听</div>
+                </div>
+                <button class="switch" id="autostartSwitch" role="switch" aria-checked="true" aria-label="开机自动启动"></button>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">关闭主窗口时</div>
+                  <div class="setting-desc">程序继续在后台运行，不中断监听</div>
+                </div>
+                <span class="chip">隐藏到托盘</span>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">单实例</div>
+                  <div class="setting-desc">同一时间只允许一个 ResMatch 实例运行</div>
+                </div>
+                <span class="chip">已启用</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">全局热键</h2>
+                <p class="card-desc">在任意界面下可用，立即恢复分辨率并暂停监听。</p>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-label">恢复分辨率并暂停</div>
+                  <div class="setting-desc">切换后用于快速回到桌面原分辨率</div>
+                </div>
+                <div class="kbd-group" aria-label="Ctrl 加 Alt 加 R">
+                  <kbd>Ctrl</kbd><span class="kbd-plus">+</span><kbd>Alt</kbd><span class="kbd-plus">+</span><kbd>R</kbd>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">本地数据</h2>
+                <p class="card-desc">所有配置与记录都保存在本机，不访问网络。</p>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="path-row">
+                <div>
+                  <div class="path-label">配置文件</div>
+                  <div class="path-desc">规则与开关设置</div>
+                </div>
+                <code>%APPDATA%\ResMatch\config.toml</code>
+              </div>
+              <div class="path-row">
+                <div>
+                  <div class="path-label">状态文件</div>
+                  <div class="path-desc">尚未恢复的显示模式记录</div>
+                </div>
+                <code>%APPDATA%\ResMatch\state.json</code>
+              </div>
+              <div class="path-row">
+                <div>
+                  <div class="path-label">日志目录</div>
+                  <div class="path-desc">按天写入，保留最近 7 天</div>
+                </div>
+                <code>%APPDATA%\ResMatch\logs\</code>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-body" style="padding-top: 18px;">
+              <div class="about-grid">
+                <div class="about-left">
+                  <div class="logo" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+                  </div>
+                  <div>
+                    <div class="about-name">ResMatch</div>
+                    <div class="about-desc">按进程自动切换屏幕分辨率 · 不访问网络，不上传任何数据</div>
+                  </div>
+                </div>
+                <div class="about-ver">
+                  <span class="chip">v0.1.0</span>
+                  <span class="chip">Windows 10/11</span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast-host" id="toastHost"></div>
+
+  <!-- 添加规则弹窗 -->
+  <div class="overlay" id="overlay" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+    <div class="dialog" id="dialog">
+      <div class="dialog-head">
+        <div>
+          <h3 class="dialog-title" id="dialogTitle">添加规则</h3>
+          <p class="dialog-desc" id="dialogDesc">选择要监听的目标进程。</p>
+        </div>
+        <button class="icon-btn" id="dialogClose" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <div class="steps">
+          <span class="step active" id="step1"><span class="n">1</span>选择进程</span>
+          <span class="line"></span>
+          <span class="step" id="step2"><span class="n">2</span>选择分辨率</span>
+        </div>
+        <div id="panelProcess">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="processSearch" type="text" placeholder="搜索正在运行的进程…" autocomplete="off" />
+          </div>
+          <div class="pick-list" id="processList"></div>
+        </div>
+        <div id="panelSize" style="display:none">
+          <div class="pick-list" id="sizeList"></div>
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button class="btn btn-ghost btn-sm" id="backBtn" style="display:none">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          上一步
+        </button>
+        <div class="right">
+          <button class="btn btn-outline btn-sm" id="cancelBtn">取消</button>
+          <button class="btn btn-primary btn-sm" id="confirmBtn" disabled>下一步</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="mock-note">ResMatch · 界面概念稿 · 黑白单色 · shadcn/ui 风格 · 左侧导航多页面 · 可交互</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var ICONS = {
+    app: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17.5h7M17.5 14v7"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+    toast: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+    monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+    play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></svg>'
+  };
+
+  var state = {
+    page: "overview",
+    status: "listening",
+    matched: null,
+    rules: [
+      { process: "cs2.exe", width: 1920, height: 1200, refresh: "match", enabled: true },
+      { process: "Valorant.exe", width: 1920, height: 1080, refresh: 144, enabled: true },
+      { process: "GenshinImpact.exe", width: 1920, height: 1080, refresh: "match", enabled: false }
+    ],
+    autostart: true
+  };
+
+  var processes = [
+    { name: "cs2.exe", title: "Counter-Strike 2" },
+    { name: "Valorant.exe", title: "VALORANT" },
+    { name: "GenshinImpact.exe", title: "原神" },
+    { name: "steam.exe", title: "Steam Client Bootstrapper" },
+    { name: "chrome.exe", title: "Google Chrome" },
+    { name: "Code.exe", title: "Visual Studio Code" },
+    { name: "WeChat.exe", title: "微信" },
+    { name: "explorer.exe", title: "Windows 资源管理器" }
+  ];
+
+  var sizes = [
+    { width: 2560, height: 1440 },
+    { width: 2560, height: 1080 },
+    { width: 1920, height: 1200 },
+    { width: 1920, height: 1080 },
+    { width: 1600, height: 900 },
+    { width: 1280, height: 720 }
+  ];
+
+  var logs = [
+    { t: "20:18:02", m: "程序已启动", sys: true },
+    { t: "20:18:02", m: "当前桌面显示模式：2560×1440 @ 144 Hz", sys: true },
+    { t: "20:18:02", m: "已加载 3 条规则（2 条启用）", sys: true },
+    { t: "20:18:05", m: "检测到目标进程 cs2.exe" },
+    { t: "20:18:05", m: "桌面已切换为 1920×1200 @ 144 Hz" },
+    { t: "20:18:06", m: "命中的规则：cs2.exe → 1920×1200" },
+    { t: "20:41:12", m: "目标进程 cs2.exe 已退出，等待确认", sys: true },
+    { t: "20:41:15", m: "桌面已恢复为 2560×1440 @ 144 Hz" },
+    { t: "20:41:15", m: "恢复完成，继续监听", sys: true }
+  ];
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function now() {
+    var d = new Date();
+    var p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+  function refreshText(r) {
+    return r.refresh === "match" ? "跟随桌面刷新率" : "刷新率 " + r.refresh + " Hz";
+  }
+  function toast(msg) {
+    var el = document.createElement("div");
+    el.className = "toast";
+    el.innerHTML = ICONS.toast + "<span>" + msg + "</span>";
+    $("toastHost").appendChild(el);
+    setTimeout(function () {
+      el.classList.add("out");
+      setTimeout(function () { el.remove(); }, 200);
+    }, 2400);
+  }
+  function addLog(msg, sys) {
+    logs.push({ t: now(), m: msg, sys: !!sys });
+    renderLogs();
+    renderActivity();
+  }
+
+  // ---------- 页面切换 ----------
+  function goto(page) {
+    state.page = page;
+    document.querySelectorAll(".page").forEach(function (p) {
+      p.classList.toggle("active", p.id === "page-" + page);
+    });
+    document.querySelectorAll(".nav-item").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-page") === page);
+    });
+    $("main").scrollTop = 0;
+    if (page === "logs") {
+      var sc = $("logScroll");
+      sc.scrollTop = sc.scrollHeight;
+    }
+  }
+  $("nav").addEventListener("click", function (e) {
+    var b = e.target.closest(".nav-item");
+    if (b) goto(b.getAttribute("data-page"));
+  });
+  document.querySelectorAll("[data-goto]").forEach(function (b) {
+    b.addEventListener("click", function () { goto(b.getAttribute("data-goto")); });
+  });
+
+  // ---------- 状态 ----------
+  function renderStatus() {
+    var badge = $("statusBadge");
+    var badgeText = $("statusText");
+    var heading = $("heroHeading");
+    var sub = $("heroSub");
+    var orb = $("stateOrb");
+    var pauseLabel = $("pauseLabel");
+    var pauseIcon = $("pauseIcon");
+    var sideStatus = $("sideStatus");
+    var sideRow = $("sideStatusRow");
+    var sideText = $("sideStatusText");
+    var sideDesc = $("sideStatusDesc");
+
+    badge.className = "badge";
+    orb.className = "orb";
+    sideStatus.className = "side-status";
+    sideRow.className = "row";
+
+    if (state.status === "listening") {
+      badge.classList.add("is-listening");
+      badgeText.textContent = "监听中";
+      heading.textContent = "监听中";
+      sub.textContent = "规则命中时自动切换桌面分辨率，进程退出后恢复";
+      pauseLabel.textContent = "暂停监听";
+      pauseIcon.outerHTML = ICONS.pause.replace("<svg ", '<svg id="pauseIcon" ');
+      sideRow.classList.add("st-listening");
+      sideText.textContent = "监听中";
+      sideDesc.textContent = "每秒检测一次进程，规则命中时自动切换";
+      setDesktop("2560 × 1440", "144 Hz", "主显示器 · 2560 × 1440 @ 144 Hz");
+      setMatched(null);
+      setRestore("桌面未被改动", "切换前会记录原分辨率，退出后自动恢复");
+    } else if (state.status === "paused") {
+      badge.classList.add("is-paused");
+      badgeText.textContent = "已暂停";
+      heading.textContent = "已暂停";
+      sub.textContent = "暂停期间不会切换分辨率，点击“继续监听”恢复检测";
+      orb.classList.add("paused");
+      pauseLabel.textContent = "继续监听";
+      pauseIcon.outerHTML = ICONS.play.replace("<svg ", '<svg id="pauseIcon" ');
+      sideRow.classList.add("st-paused");
+      sideText.textContent = "已暂停";
+      sideDesc.textContent = "不检测进程，桌面保持当前设置";
+      setDesktop("2560 × 1440", "144 Hz", "主显示器 · 2560 × 1440 @ 144 Hz");
+      setMatched(null);
+      setRestore("桌面未被改动", "已暂停，桌面保持当前设置");
+    } else if (state.status === "applied") {
+      badge.classList.add("is-applied");
+      badgeText.textContent = "已切换";
+      heading.textContent = "已切换";
+      sub.textContent = "目标进程正在运行，桌面分辨率已与规则保持一致";
+      orb.classList.add("applied");
+      pauseLabel.textContent = "暂停监听";
+      pauseIcon.outerHTML = ICONS.pause.replace("<svg ", '<svg id="pauseIcon" ');
+      sideRow.classList.add("st-applied");
+      sideText.textContent = "已切换";
+      sideDesc.textContent = "已记录原分辨率，进程退出后自动恢复";
+      setDesktop("1920 × 1200", "144 Hz", "主显示器 · 1920 × 1200 @ 144 Hz");
+      setMatched(state.matched);
+      setRestore("等待恢复", "已记录原分辨率 2560 × 1440 @ 144 Hz，进程退出后自动恢复");
+    }
+  }
+  function setDesktop(value, hz, sub) {
+    $("desktopMode").textContent = value;
+    $("desktopHz").textContent = hz;
+    $("desktopSub").textContent = sub;
+  }
+  function setMatched(proc) {
+    if (proc) {
+      $("matchedRule").textContent = proc;
+      $("matchedSub").textContent = "目标进程运行中 · 桌面已按规则切换";
+    } else {
+      $("matchedRule").textContent = "无";
+      $("matchedSub").textContent = state.status === "paused" ? "已暂停检测" : "当前没有目标进程在运行";
+    }
+  }
+  function setRestore(title, sub) {
+    $("restoreState").textContent = title;
+    $("restoreSub").textContent = sub;
+  }
+
+  // ---------- 规则 ----------
+  function renderRules() {
+    var host = $("rulesList");
+    host.innerHTML = "";
+    $("ruleCount").textContent = state.rules.length;
+    if (state.rules.length === 0) {
+      host.innerHTML = '<div class="empty">还没有规则。点击右上角“添加规则”，<br>从正在运行的进程中选择目标程序。</div>';
+      return;
+    }
+    state.rules.forEach(function (r, i) {
+      var row = document.createElement("div");
+      row.className = "rule" + (r.enabled ? "" : " off");
+      row.innerHTML =
+        '<div class="rule-icon">' + ICONS.app + "</div>" +
+        '<div class="rule-main">' +
+          '<div class="rule-name">' + r.process + (r.enabled ? "" : '<span class="tag">已停用</span>') + "</div>" +
+          '<div class="rule-meta"><span>' + r.width + " × " + r.height + '</span><span class="sep">·</span><span>' + refreshText(r) + "</span></div>" +
+        "</div>" +
+        '<div class="rule-actions">' +
+          '<button class="switch" role="switch" aria-checked="' + (r.enabled ? "true" : "false") + '" aria-label="启用 ' + r.process + '" data-toggle="' + i + '"></button>' +
+          '<button class="icon-btn" aria-label="删除 ' + r.process + '" title="删除规则" data-remove="' + i + '">' + ICONS.trash + "</button>" +
+        "</div>";
+      host.appendChild(row);
+    });
+  }
+  $("rulesList").addEventListener("click", function (e) {
+    var t = e.target.closest("[data-toggle]");
+    if (t) {
+      var i = +t.getAttribute("data-toggle");
+      state.rules[i].enabled = !state.rules[i].enabled;
+      addLog((state.rules[i].enabled ? "已启用规则 " : "已停用规则 ") + state.rules[i].process, true);
+      renderRules();
+      return;
+    }
+    var r = e.target.closest("[data-remove]");
+    if (r) {
+      var j = +r.getAttribute("data-remove");
+      var name = state.rules[j].process;
+      state.rules.splice(j, 1);
+      addLog("已删除规则 " + name, true);
+      renderRules();
+      toast("已删除规则 " + name);
+    }
+  });
+
+  // ---------- 日志 ----------
+  function renderLogs() {
+    var list = $("logScroll");
+    list.innerHTML = "";
+    logs.slice(-100).forEach(function (l) {
+      var div = document.createElement("div");
+      div.className = "log-line" + (l.sys ? " sys" : "");
+      div.innerHTML = '<span class="t">' + l.t + '</span><span class="m">' + l.m + "</span>";
+      list.appendChild(div);
+    });
+    $("logCountChip").textContent = "共 " + logs.length + " 条";
+  }
+  function renderActivity() {
+    var list = $("activityList");
+    list.innerHTML = "";
+    logs.slice(-4).reverse().forEach(function (l) {
+      var row = document.createElement("div");
+      row.className = "activity-row";
+      row.innerHTML = '<span class="time">' + l.t + '</span><span class="msg">' + l.m + "</span>";
+      list.appendChild(row);
+    });
+  }
+  $("copyLogsBtn").addEventListener("click", function () {
+    var text = logs.map(function (l) { return l.t + " " + l.m; }).join("\n");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast("已复制 " + logs.length + " 条日志"); }, function () { toast("复制失败，请检查剪贴板权限"); });
+    } else {
+      toast("已复制 " + logs.length + " 条日志（演示）");
+    }
+  });
+
+  // ---------- 操作 ----------
+  $("pauseBtn").addEventListener("click", function () {
+    if (state.status === "paused") {
+      state.status = "listening";
+      addLog("继续监听", true);
+    } else {
+      var wasApplied = state.status === "applied";
+      state.status = "paused";
+      addLog(wasApplied ? "已恢复桌面分辨率并暂停监听" : "已暂停监听", true);
+    }
+    state.matched = null;
+    renderStatus();
+  });
+
+  $("restoreBtn").addEventListener("click", function () {
+    if (state.status === "applied") {
+      state.status = "paused";
+      state.matched = null;
+      addLog("桌面已恢复为 2560×1440 @ 144 Hz");
+      addLog("已暂停监听", true);
+      renderStatus();
+      toast("桌面已恢复，监听已暂停");
+    } else if (state.status === "paused") {
+      toast("已处于暂停状态，桌面未被改动");
+    } else {
+      toast("桌面未被改动，无需恢复");
+    }
+  });
+
+  $("hideBtn").addEventListener("click", function () {
+    addLog("主窗口已隐藏到托盘，程序继续在后台运行", true);
+    toast("已隐藏到托盘（演示）");
+  });
+
+  $("autostartSwitch").addEventListener("click", function () {
+    state.autostart = !state.autostart;
+    this.setAttribute("aria-checked", state.autostart ? "true" : "false");
+    addLog(state.autostart ? "已开启开机自动启动" : "已关闭开机自动启动", true);
+    toast(state.autostart ? "已开启开机自动启动" : "已关闭开机自动启动");
+  });
+
+  // ---------- 主题 ----------
+  $("themeToggle").addEventListener("click", function () {
+    var root = document.documentElement;
+    var dark = root.getAttribute("data-theme") === "dark";
+    root.setAttribute("data-theme", dark ? "light" : "dark");
+    $("iconSun").style.display = dark ? "" : "none";
+    $("iconMoon").style.display = dark ? "none" : "";
+  });
+
+  // ---------- 添加规则弹窗 ----------
+  var wizard = { step: 1, process: null, width: null, height: null };
+
+  function openDialog() {
+    wizard = { step: 1, process: null, width: null, height: null };
+    $("processSearch").value = "";
+    renderWizard();
+    $("overlay").classList.add("open");
+    setTimeout(function () { $("processSearch").focus(); }, 80);
+  }
+  function closeDialog() { $("overlay").classList.remove("open"); }
+
+  function renderWizard() {
+    var p1 = wizard.step === 1;
+    $("panelProcess").style.display = p1 ? "" : "none";
+    $("panelSize").style.display = p1 ? "none" : "";
+    $("backBtn").style.display = p1 ? "none" : "";
+    $("step1").className = "step " + (p1 ? "active" : "done");
+    $("step2").className = "step " + (p1 ? "" : "active");
+    $("dialogDesc").textContent = p1 ? "选择要监听的目标进程。" : "为目标进程选择目标分辨率。";
+    $("confirmBtn").textContent = p1 ? "下一步" : "完成";
+    if (p1) {
+      renderProcessList();
+      $("confirmBtn").disabled = !wizard.process;
+    } else {
+      renderSizeList();
+      $("confirmBtn").disabled = wizard.width === null;
+    }
+  }
+
+  function renderProcessList() {
+    var q = ($("processSearch").value || "").trim().toLowerCase();
+    var list = $("processList");
+    var all = processes.filter(function (p) {
+      return !q || p.name.toLowerCase().indexOf(q) !== -1 || p.title.toLowerCase().indexOf(q) !== -1;
+    });
+    if (all.length === 0) {
+      list.innerHTML = '<div class="pick-empty">没有找到匹配的进程</div>';
+      return;
+    }
+    list.innerHTML = "";
+    all.forEach(function (p) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "pick-item" + (wizard.process === p.name ? " selected" : "");
+      b.innerHTML =
+        '<span class="p-icon">' + ICONS.monitor + "</span>" +
+        '<span style="min-width:0;text-align:left"><span class="p-name">' + p.name + '</span><span class="p-desc">' + p.title + "</span></span>" +
+        '<span class="check">' + ICONS.check + "</span>";
+      b.addEventListener("click", function () {
+        wizard.process = p.name;
+        renderWizard();
+      });
+      list.appendChild(b);
+    });
+  }
+
+  function renderSizeList() {
+    var list = $("sizeList");
+    list.innerHTML = "";
+    sizes.forEach(function (s) {
+      var selected = wizard.width === s.width && wizard.height === s.height;
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "pick-item" + (selected ? " selected" : "");
+      b.innerHTML =
+        '<span class="p-icon">' + ICONS.monitor + "</span>" +
+        '<span style="min-width:0;text-align:left"><span class="p-name">' + s.width + " × " + s.height + '</span><span class="p-desc">刷新率跟随桌面</span></span>' +
+        '<span class="check">' + ICONS.check + "</span>";
+      b.addEventListener("click", function () {
+        wizard.width = s.width;
+        wizard.height = s.height;
+        renderWizard();
+      });
+      list.appendChild(b);
+    });
+  }
+
+  $("processSearch").addEventListener("input", renderProcessList);
+  $("addRuleBtn").addEventListener("click", openDialog);
+  $("cancelBtn").addEventListener("click", closeDialog);
+  $("dialogClose").addEventListener("click", closeDialog);
+  $("overlay").addEventListener("click", function (e) { if (e.target === this) closeDialog(); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeDialog(); });
+
+  $("backBtn").addEventListener("click", function () {
+    wizard.step = 1;
+    renderWizard();
+  });
+
+  $("confirmBtn").addEventListener("click", function () {
+    if (wizard.step === 1) {
+      if (!wizard.process) return;
+      wizard.step = 2;
+      renderWizard();
+      return;
+    }
+    if (wizard.width === null) return;
+    var exists = state.rules.some(function (r) {
+      return r.process.toLowerCase() === wizard.process.toLowerCase();
+    });
+    if (exists) {
+      toast("已存在 " + wizard.process + " 的规则，请先删除原规则");
+      return;
+    }
+    state.rules.push({
+      process: wizard.process,
+      width: wizard.width,
+      height: wizard.height,
+      refresh: "match",
+      enabled: true
+    });
+    addLog("已添加规则 " + wizard.process + " → " + wizard.width + "×" + wizard.height, true);
+    renderRules();
+    closeDialog();
+    toast("已添加规则 " + wizard.process + " → " + wizard.width + "×" + wizard.height);
+  });
+
+  // ---------- 初始化 ----------
+  renderStatus();
+  renderRules();
+  renderLogs();
+  renderActivity();
+
+  // 演示：2 秒后模拟命中 cs2.exe
+  setTimeout(function () {
+    if (state.status !== "listening") return;
+    state.status = "applied";
+    state.matched = "cs2.exe";
+    addLog("检测到目标进程 cs2.exe");
+    addLog("桌面已切换为 1920×1200 @ 144 Hz");
+    renderStatus();
+    toast("命中规则 cs2.exe，桌面已切换为 1920 × 1200");
+  }, 2000);
+})();
+</script>
+</body>
+</html>

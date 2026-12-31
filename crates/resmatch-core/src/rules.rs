@@ -301,6 +301,33 @@ impl RuleSet {
         }
     }
 
+    /// 用新规则替换指定位置的规则。若新规则的进程名与列表中其它规则重复
+    /// （不区分大小写），移除其它同名规则，保证同一进程只保留一条规则。
+    /// 下标越界时返回 `false` 且不做任何修改。
+    pub fn replace(&mut self, index: usize, rule: Rule) -> bool {
+        if index >= self.rules.len() {
+            return false;
+        }
+        let mut target = index;
+        let mut cursor = 0;
+        while cursor < self.rules.len() {
+            if cursor != target
+                && self.rules[cursor]
+                    .process
+                    .eq_ignore_ascii_case(&rule.process)
+            {
+                self.rules.remove(cursor);
+                if cursor < target {
+                    target -= 1;
+                }
+            } else {
+                cursor += 1;
+            }
+        }
+        self.rules[target] = rule;
+        true
+    }
+
     /// 删除进程名相同（不区分大小写）的规则，返回被删除的规则。
     pub fn remove(&mut self, process: &str) -> Option<Rule> {
         let index = self
@@ -588,6 +615,35 @@ mod tests {
         set.upsert(Rule::new("b.exe", 2, 2, RefreshPolicy::Match).expect("规则应合法"));
         assert_eq!(set.rules.len(), 3);
         assert_eq!(set.rules[2].process, "b.exe");
+    }
+
+    #[test]
+    fn 替换规则时原位修改并去除其它同名规则() {
+        let mut set = RuleSet::new(vec![
+            Rule::new("a.exe", 1, 1, RefreshPolicy::Match).expect("规则应合法"),
+            Rule::new("cs2.exe", 1920, 1200, RefreshPolicy::Fixed(120)).expect("规则应合法"),
+            Rule::new("b.exe", 2, 2, RefreshPolicy::Match).expect("规则应合法"),
+        ])
+        .expect("规则表应合法");
+
+        // 只改分辨率：位置、刷新率策略与启用状态保持不变
+        let mut edited =
+            Rule::new("cs2.exe", 2560, 1440, RefreshPolicy::Fixed(120)).expect("规则应合法");
+        edited.enabled = false;
+        assert!(set.replace(1, edited.clone()));
+        assert_eq!(set.rules[1], edited);
+
+        // 改成与其它规则同名的进程：移除其它同名规则，避免重复
+        let renamed = Rule::new("B.EXE", 1280, 720, RefreshPolicy::Match).expect("规则应合法");
+        assert!(set.replace(1, renamed.clone()));
+        assert_eq!(set.rules.len(), 2);
+        assert_eq!(set.rules[0].process, "a.exe");
+        assert_eq!(set.rules[1], renamed);
+
+        // 下标越界时不修改
+        let extra = Rule::new("c.exe", 3, 3, RefreshPolicy::Match).expect("规则应合法");
+        assert!(!set.replace(9, extra));
+        assert_eq!(set.rules.len(), 2);
     }
 
     #[test]

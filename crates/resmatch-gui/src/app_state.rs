@@ -3,12 +3,16 @@
 //! 页面分为概览、规则、日志、设置四个，各自承担单一职责。
 //! 本模块只负责界面渲染与用户操作，系统调用与状态机都在 `resmatch-core` 中。
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba,
+    App, Bounds, Context, DefiniteLength, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, FontWeight, GlobalElementId, InspectorElementId, IntoElement,
+    KeyDownEvent, LayoutId, Length, ParentElement, Pixels, Point, Render,
+    StatefulInteractiveElement, Style, Styled, UTF16Selection, Window, div, point, prelude::*, px,
+    rgb, rgba, size,
 };
 use log::{error, info};
 
@@ -189,17 +193,39 @@ enum WizardStep {
     PickSize,
 }
 
-/// 添加规则的向导状态。
+/// 向导是新增规则还是编辑已有规则。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WizardMode {
+    /// 新增规则
+    Add,
+    /// 编辑已有规则，值为规则在列表中的下标
+    Edit(usize),
+}
+
+/// 添加或编辑规则的向导状态。
 #[derive(Debug, Clone)]
 struct Wizard {
+    /// 新增还是编辑
+    mode: WizardMode,
     /// 当前步骤
     step: WizardStep,
     /// 可供选择的进程名
     processes: Vec<String>,
+    /// 进程搜索框中的内容（已提交的文本）
+    query: String,
+    /// 输入法正在组合、尚未提交的文本
+    marked: String,
     /// 已选定的进程名
     process: String,
     /// 可供选择的分辨率（宽度、高度），从高到低排列
     sizes: Vec<(u32, u32)>,
+}
+
+impl Wizard {
+    /// 搜索框当前显示的文本：已提交的查询加上输入法正在组合的内容。
+    fn search_display(&self) -> String {
+        format!("{}{}", self.query, self.marked)
+    }
 }
 
 /// 主窗口的状态。
@@ -220,6 +246,10 @@ pub struct ResMatchApp {
     logs: Vec<String>,
     /// 添加规则向导；为空表示向导没有打开
     wizard: Option<Wizard>,
+    /// 向导中进程搜索框的焦点句柄
+    wizard_search: FocusHandle,
+    /// 搜索框当前是否拥有焦点（用于显示输入光标）
+    search_focused: bool,
     /// 显示在界面上的提示信息
     notice: Option<String>,
     /// 当前页面
@@ -266,6 +296,8 @@ impl ResMatchApp {
             matched: None,
             logs: Vec::new(),
             wizard: None,
+            wizard_search: cx.focus_handle(),
+            search_focused: false,
             notice: None,
             page: Page::Overview,
             dark: false,
@@ -448,14 +480,57 @@ impl ResMatchApp {
         match ProcessTable::capture() {
             Ok(processes) => {
                 self.wizard = Some(Wizard {
+                    mode: WizardMode::Add,
                     step: WizardStep::PickProcess,
                     processes: processes.names(),
+                    query: String::new(),
+                    marked: String::new(),
                     process: String::new(),
                     sizes: Vec::new(),
                 });
             }
             Err(err) => self.notice = Some(format!("采集进程列表失败：{err}")),
         }
+    }
+
+    /// 打开编辑规则向导：沿用该规则的目标进程，从选择分辨率开始；可返回上一步改选进程。
+    fn open_edit_wizard(&mut self, index: usize) {
+        let Some(rule) = self.rules.rules.get(index).cloned() else {
+            return;
+        };
+        let processes = match ProcessTable::capture() {
+            Ok(processes) => processes.names(),
+            Err(err) => {
+                self.notice = Some(format!("采集进程列表失败：{err}"));
+                return;
+            }
+        };
+        let modes = match Display::primary().and_then(|display| display.available_modes()) {
+            Ok(modes) => modes,
+            Err(err) => {
+                error!("读取显示器支持的分辨率失败：{err}");
+                self.notice = Some(format!("读取显示器支持的分辨率失败：{err}"));
+                return;
+            }
+        };
+        let mut processes = processes;
+        // 目标进程当前可能没有运行，仍需保留在列表中，便于确认或改选
+        if !processes
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&rule.process))
+        {
+            processes.push(rule.process.clone());
+            processes.sort_by_key(|name| name.to_lowercase());
+        }
+        self.wizard = Some(Wizard {
+            mode: WizardMode::Edit(index),
+            step: WizardStep::PickSize,
+            processes,
+            query: String::new(),
+            marked: String::new(),
+            process: rule.process,
+            sizes: unique_sizes(&modes),
+        });
     }
 
     /// 在向导中选定目标进程，进入选择分辨率的步骤。
@@ -482,23 +557,51 @@ impl ResMatchApp {
 
     /// 在向导中选定目标分辨率，保存规则并关闭向导。
     fn pick_size(&mut self, index: usize) {
-        let Some(wizard) = self.wizard.take() else {
+        let Some(wizard) = self.wizard.as_ref() else {
             return;
         };
         let Some(&(width, height)) = wizard.sizes.get(index) else {
             return;
         };
-        match Rule::new(&wizard.process, width, height, RefreshPolicy::Match) {
-            Ok(rule) => {
-                info!(
-                    "新增规则：{} → {}×{}",
-                    rule.process, rule.width, rule.height
-                );
-                self.rules.upsert(rule);
-                self.save_rules();
-                self.notice = Some("规则已保存".to_string());
+        let Some(wizard) = self.wizard.take() else {
+            return;
+        };
+        match wizard.mode {
+            WizardMode::Add => {
+                match Rule::new(&wizard.process, width, height, RefreshPolicy::Match) {
+                    Ok(rule) => {
+                        info!(
+                            "新增规则：{} → {}×{}",
+                            rule.process, rule.width, rule.height
+                        );
+                        self.rules.upsert(rule);
+                        self.save_rules();
+                        self.notice = Some("规则已保存".to_string());
+                    }
+                    Err(err) => self.notice = Some(format!("规则不合法：{err}")),
+                }
             }
-            Err(err) => self.notice = Some(format!("规则不合法：{err}")),
+            WizardMode::Edit(index) => {
+                // 编辑时保留原来的刷新率策略与启用状态，用户可修改的只有进程与分辨率
+                let (refresh, enabled) = match self.rules.rules.get(index) {
+                    Some(rule) => (rule.refresh, rule.enabled),
+                    None => (RefreshPolicy::Match, true),
+                };
+                match Rule::new(&wizard.process, width, height, refresh) {
+                    Ok(mut rule) => {
+                        rule.enabled = enabled;
+                        let summary = format!("{} → {}×{}", rule.process, rule.width, rule.height);
+                        if self.rules.replace(index, rule.clone()) {
+                            info!("修改规则：{summary}");
+                        } else {
+                            self.rules.upsert(rule);
+                        }
+                        self.save_rules();
+                        self.notice = Some("规则已保存".to_string());
+                    }
+                    Err(err) => self.notice = Some(format!("规则不合法：{err}")),
+                }
+            }
         }
     }
 
@@ -507,6 +610,51 @@ impl ResMatchApp {
         if let Some(wizard) = self.wizard.as_mut() {
             wizard.step = WizardStep::PickProcess;
         }
+    }
+
+    /// 处理进程搜索框的按键：输入字符、退格删除、回车选定首个匹配项、Esc 清空或关闭。
+    fn wizard_search_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let mut close = false;
+        let mut pick = None;
+        {
+            let Some(wizard) = self.wizard.as_mut() else {
+                return;
+            };
+            if wizard.step != WizardStep::PickProcess {
+                return;
+            }
+            match keystroke.key.as_str() {
+                // 普通字符与输入法组合内容经由文本输入通道进入搜索框，
+                // 这里只处理控制键，避免同一个字符被插入两次
+                "backspace" => {
+                    if wizard.marked.is_empty() {
+                        wizard.query.pop();
+                    }
+                }
+                "escape" => {
+                    if wizard.search_display().is_empty() {
+                        close = true;
+                    } else {
+                        wizard.query.clear();
+                        wizard.marked.clear();
+                    }
+                }
+                "enter" => {
+                    if !wizard.search_display().trim().is_empty() {
+                        pick = filtered_processes(wizard).first().copied();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if close {
+            self.wizard = None;
+        }
+        if let Some(index) = pick {
+            self.pick_process(index);
+        }
+        cx.notify();
     }
 
     /// 启用或停用一条规则。
@@ -583,7 +731,7 @@ impl ResMatchApp {
         label: impl Into<gpui::SharedString>,
         kind: ButtonKind,
         cx: &mut Context<Self>,
-        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
         let p = self.palette();
         let label: gpui::SharedString = label.into();
@@ -610,7 +758,7 @@ impl ResMatchApp {
             .text_color(rgb(fg))
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(hover_bg)))
-            .on_click(cx.listener(move |this, _event, _window, cx| on_click(this, cx)))
+            .on_click(cx.listener(move |this, _event, window, cx| on_click(this, window, cx)))
             .child(label)
     }
 
@@ -1088,16 +1236,6 @@ impl ResMatchApp {
             )
             .child(
                 div()
-                    .px(px(10.0))
-                    .pt(px(4.0))
-                    .pb(px(6.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(p.muted_fg))
-                    .child("导航"),
-            )
-            .child(
-                div()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
@@ -1321,14 +1459,14 @@ impl ResMatchApp {
                                 pause_label,
                                 ButtonKind::Success,
                                 cx,
-                                |this, cx| this.toggle_pause(cx),
+                                |this, _window, cx| this.toggle_pause(cx),
                             ))
                             .child(self.render_button(
                                 "restore",
                                 "立即恢复",
                                 ButtonKind::Outline,
                                 cx,
-                                |this, cx| this.restore_and_pause(cx),
+                                |this, _window, cx| this.restore_and_pause(cx),
                             )),
                     ),
             )
@@ -1419,7 +1557,7 @@ impl ResMatchApp {
                         "全部日志 →",
                         ButtonKind::Ghost,
                         cx,
-                        |this, cx| {
+                        |this, _window, cx| {
                             this.page = Page::Logs;
                             cx.notify();
                         },
@@ -1542,11 +1680,22 @@ impl ResMatchApp {
                         },
                     ))
                     .child(self.render_button(
+                        ("rule-edit", index),
+                        "编辑",
+                        ButtonKind::Ghost,
+                        cx,
+                        move |this, _window, cx| {
+                            this.notice = None;
+                            this.open_edit_wizard(index);
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.render_button(
                         ("rule-remove", index),
                         "删除",
                         ButtonKind::Ghost,
                         cx,
-                        move |this, cx| {
+                        move |this, _window, cx| {
                             this.remove_rule(index);
                             cx.notify();
                         },
@@ -1595,9 +1744,11 @@ impl ResMatchApp {
                     "＋ 添加规则",
                     ButtonKind::Primary,
                     cx,
-                    |this, cx| {
+                    |this, window, cx| {
                         this.notice = None;
                         this.open_wizard();
+                        // 打开后直接聚焦搜索框，可以立刻输入进程名
+                        this.wizard_search.focus(window, cx);
                         cx.notify();
                     },
                 )),
@@ -2135,14 +2286,30 @@ impl ResMatchApp {
         )
     }
 
-    /// 渲染添加规则弹窗。
+    /// 渲染添加或编辑规则弹窗。
     fn render_wizard(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let wizard = self.wizard.as_ref()?;
         let p = self.palette();
 
-        let (hint, step1_active, step2_active) = match wizard.step {
-            WizardStep::PickProcess => ("第一步：选择要监听的目标进程", true, false),
-            WizardStep::PickSize => ("第二步：选择目标分辨率", false, true),
+        let title = match wizard.mode {
+            WizardMode::Add => "添加规则",
+            WizardMode::Edit(_) => "编辑规则",
+        };
+        let (hint, step1_active, step2_active) = match (wizard.mode, wizard.step) {
+            (WizardMode::Add, WizardStep::PickProcess) => {
+                ("第一步：选择要监听的目标进程".to_string(), true, false)
+            }
+            (WizardMode::Add, WizardStep::PickSize) => {
+                ("第二步：选择目标分辨率".to_string(), false, true)
+            }
+            (WizardMode::Edit(_), WizardStep::PickProcess) => {
+                ("第一步：选择目标进程".to_string(), true, false)
+            }
+            (WizardMode::Edit(_), WizardStep::PickSize) => (
+                format!("第二步：为 {} 选择目标分辨率", wizard.process),
+                false,
+                true,
+            ),
         };
         let step_dot = |number: &str, active: bool| {
             let (bg, fg, border) = if active {
@@ -2181,8 +2348,65 @@ impl ResMatchApp {
             .child(step_dot("2", step2_active))
             .child(step_label("选择分辨率", step2_active));
 
-        // 列表最大高度随窗口高度收缩
-        let list_max_height = (self.viewport_height - 300.0).clamp(120.0, 230.0);
+        // 进程搜索框：按进程名过滤列表，直接聚焦后即可输入
+        let search_box = if wizard.step == WizardStep::PickProcess {
+            let placeholder = "搜索进程名，例如 cs2";
+            let display = wizard.search_display();
+            let (search_text, search_color) = if display.is_empty() {
+                (placeholder.to_string(), p.muted_fg)
+            } else {
+                (display, p.fg)
+            };
+            let caret_color = p.fg;
+            Some(
+                div()
+                    .id("wizard-search")
+                    .relative()
+                    .track_focus(&self.wizard_search)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                        this.wizard_search_key(event, cx);
+                    }))
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        this.wizard_search.focus(window, cx);
+                        cx.notify();
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .mb(px(10.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(if self.search_focused { p.fg } else { p.border }))
+                    .bg(rgb(p.bg))
+                    .text_size(px(12.5))
+                    .text_color(rgb(search_color))
+                    .child(search_text)
+                    .child(if self.search_focused {
+                        div()
+                            .w(px(1.5))
+                            .h(px(15.0))
+                            .flex_none()
+                            .bg(rgb(caret_color))
+                    } else {
+                        div().hidden()
+                    })
+                    // 文本输入桥接元素：把本视图注册为输入处理器，接收普通字符与输入法组合内容
+                    .child(div().absolute().top_0().left_0().size_full().child(
+                        WizardSearchInput {
+                            entity: cx.entity(),
+                            focus: self.wizard_search.clone(),
+                        },
+                    )),
+            )
+        } else {
+            None
+        };
+
+        // 列表最大高度随窗口高度收缩；第一步多出搜索框，预留高度相应加大
+        let extra_height = if search_box.is_some() { 46.0 } else { 0.0 };
+        let list_max_height = (self.viewport_height - 300.0 - extra_height).clamp(120.0, 230.0);
         let mut list = div()
             .id("wizard-list")
             .flex()
@@ -2196,6 +2420,8 @@ impl ResMatchApp {
             .overflow_y_scroll();
         match wizard.step {
             WizardStep::PickProcess => {
+                let editing = matches!(wizard.mode, WizardMode::Edit(_));
+                let filtered = filtered_processes(wizard);
                 if wizard.processes.is_empty() {
                     list = list.child(
                         div()
@@ -2206,87 +2432,135 @@ impl ResMatchApp {
                             .text_color(rgb(p.muted_fg))
                             .child("没有找到正在运行的进程"),
                     );
-                }
-                for (index, name) in wizard.processes.iter().enumerate() {
-                    let hover = p.hover;
+                } else if filtered.is_empty() {
                     list = list.child(
                         div()
-                            .id(("wizard-process", index))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(rgb(hover)))
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.pick_process(index);
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .child(
-                                        div()
-                                            .font_family("Consolas")
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(p.muted_fg))
-                                            .child("正在运行"),
-                                    ),
-                            ),
+                            .py(px(16.0))
+                            .w_full()
+                            .text_center()
+                            .text_size(px(12.5))
+                            .text_color(rgb(p.muted_fg))
+                            .child(format!(
+                                "没有与“{}”匹配的进程",
+                                wizard.search_display().trim()
+                            )),
                     );
+                }
+                for index in filtered {
+                    let name = &wizard.processes[index];
+                    let selected = editing && name.eq_ignore_ascii_case(&wizard.process);
+                    let hover = p.hover;
+                    let row = div()
+                        .id(("wizard-process", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(hover)))
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.pick_process(index);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .font_family("Consolas")
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(name.clone()),
+                                        )
+                                        .child(if selected {
+                                            self.render_chip("当前")
+                                        } else {
+                                            div().hidden()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.muted_fg))
+                                        .child("正在运行"),
+                                ),
+                        );
+                    list = list.child(if selected { row.bg(rgb(p.muted)) } else { row });
                 }
             }
             WizardStep::PickSize => {
+                let current = match wizard.mode {
+                    WizardMode::Edit(index) => self.rules.rules.get(index),
+                    WizardMode::Add => None,
+                };
                 for (index, &(width, height)) in wizard.sizes.iter().enumerate() {
+                    let selected =
+                        current.is_some_and(|rule| rule.width == width && rule.height == height);
                     let hover = p.hover;
-                    list = list.child(
-                        div()
-                            .id(("wizard-size", index))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(rgb(hover)))
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.pick_size(index);
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .child(
-                                        div()
-                                            .font_family("Consolas")
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(format!("{width} × {height}")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(p.muted_fg))
-                                            .child("刷新率跟随桌面"),
-                                    ),
-                            ),
-                    );
+                    let row = div()
+                        .id(("wizard-size", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(hover)))
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.pick_size(index);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .font_family("Consolas")
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(format!("{width} × {height}")),
+                                        )
+                                        .child(if selected {
+                                            self.render_chip("当前")
+                                        } else {
+                                            div().hidden()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.muted_fg))
+                                        .child("刷新率跟随桌面"),
+                                ),
+                        );
+                    list = list.child(if selected { row.bg(rgb(p.muted)) } else { row });
                 }
             }
         }
+        let list_area = {
+            let mut area = div().flex().flex_col();
+            if let Some(search_box) = search_box {
+                area = area.child(search_box);
+            }
+            area.child(list)
+        };
 
         let mut footer = div()
             .flex()
@@ -2301,8 +2575,9 @@ impl ResMatchApp {
                 "上一步",
                 ButtonKind::Ghost,
                 cx,
-                |this, cx| {
+                |this, window, cx| {
                     this.wizard_back();
+                    this.wizard_search.focus(window, cx);
                     cx.notify();
                 },
             ));
@@ -2312,7 +2587,7 @@ impl ResMatchApp {
             "取消",
             ButtonKind::Outline,
             cx,
-            |this, cx| {
+            |this, _window, cx| {
                 this.wizard = None;
                 cx.notify();
             },
@@ -2346,7 +2621,7 @@ impl ResMatchApp {
                                 div()
                                     .text_size(px(16.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("添加规则"),
+                                    .child(title),
                             )
                             .child(
                                 div()
@@ -2360,7 +2635,7 @@ impl ResMatchApp {
                         "关闭",
                         ButtonKind::Ghost,
                         cx,
-                        |this, cx| {
+                        |this, _window, cx| {
                             this.wizard = None;
                             cx.notify();
                         },
@@ -2373,7 +2648,7 @@ impl ResMatchApp {
                     .px(px(22.0))
                     .pt(px(16.0))
                     .child(steps)
-                    .child(list),
+                    .child(list_area),
             )
             .child(footer);
 
@@ -2403,6 +2678,7 @@ impl Render for ResMatchApp {
         self.viewport_width = viewport.width.as_f32();
         self.viewport_height = viewport.height.as_f32();
         self.layout = Layout::from_width(self.viewport_width);
+        self.search_focused = self.wizard_search.is_focused(window);
 
         let mut main = div()
             .id("main-scroll")
@@ -2458,6 +2734,198 @@ impl Render for ResMatchApp {
     }
 }
 
+/// 搜索框的输入桥接元素：不负责绘制，只在绘制阶段向窗口登记文本输入处理器。
+///
+/// 普通字符（WM_CHAR）与输入法组合内容（WM_IME_COMPOSITION）都会经由
+/// `EntityInputHandler` 进入视图，而不是走按键监听。
+struct WizardSearchInput {
+    entity: Entity<ResMatchApp>,
+    focus: FocusHandle,
+}
+
+impl Element for WizardSearchInput {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let fill = Length::Definite(DefiniteLength::Fraction(1.0));
+        let style = Style {
+            size: size(fill.clone(), fill),
+            ..Default::default()
+        };
+        let layout_id = window.request_layout(style, [], cx);
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.handle_input(
+            &self.focus,
+            ElementInputHandler::new(bounds, self.entity.clone()),
+            cx,
+        );
+    }
+}
+
+impl EntityInputHandler for ResMatchApp {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.wizard.as_ref().map(Wizard::search_display)?;
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let start = range.start.min(utf16.len());
+        let end = range.end.clamp(start, utf16.len());
+        *adjusted_range = Some(start..end);
+        Some(String::from_utf16_lossy(&utf16[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self
+            .wizard
+            .as_ref()
+            .map(|wizard| wizard.search_display().encode_utf16().count())?;
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let wizard = self.wizard.as_ref()?;
+        if wizard.marked.is_empty() {
+            return None;
+        }
+        let start = wizard.query.encode_utf16().count();
+        Some(start..start + wizard.marked.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(wizard) = self.wizard.as_mut() {
+            if !wizard.marked.is_empty() {
+                wizard.marked.clear();
+                cx.notify();
+            }
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(wizard) = self.wizard.as_mut() {
+            wizard.query.push_str(text);
+            wizard.marked.clear();
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(wizard) = self.wizard.as_mut() {
+            wizard.marked = new_text.to_string();
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let chars = self
+            .wizard
+            .as_ref()
+            .map(|wizard| wizard.search_display().chars().count())
+            .unwrap_or(0);
+        // 按每字符约 7 像素估算光标位置，仅用于定位输入法候选窗
+        let x = element_bounds.origin.x + px(10.0 + chars as f32 * 7.0);
+        Some(Bounds {
+            origin: point(x, element_bounds.origin.y + px(9.0)),
+            size: size(px(1.0), px(16.0)),
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+/// 按搜索词过滤向导中的进程列表，返回命中的条目在 `processes` 中的下标。
+///
+/// 搜索词去除首尾空白后按不区分大小写的子串匹配；搜索词为空时返回全部进程。
+fn filtered_processes(wizard: &Wizard) -> Vec<usize> {
+    let query = wizard.search_display().trim().to_lowercase();
+    wizard
+        .processes
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+        .map(|(index, _)| index)
+        .collect()
+}
+
 /// 把显示模式列表整理为从高到低排列、不重复的分辨率列表。
 fn unique_sizes(modes: &[DisplayMode]) -> Vec<(u32, u32)> {
     let mut sizes: Vec<(u32, u32)> = modes.iter().map(|mode| (mode.width, mode.height)).collect();
@@ -2486,8 +2954,46 @@ fn split_log_line(line: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, split_log_line, unique_sizes};
+    use super::{
+        Layout, Wizard, WizardMode, WizardStep, filtered_processes, split_log_line, unique_sizes,
+    };
     use resmatch_core::display::DisplayMode;
+
+    /// 构造用于测试进程过滤的向导。
+    fn wizard_with_processes(query: &str) -> Wizard {
+        Wizard {
+            mode: WizardMode::Add,
+            step: WizardStep::PickProcess,
+            processes: vec![
+                "chrome.exe".to_string(),
+                "cs2.exe".to_string(),
+                "explorer.exe".to_string(),
+                "steam.exe".to_string(),
+            ],
+            query: query.to_string(),
+            marked: String::new(),
+            process: String::new(),
+            sizes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn 进程搜索按名称子串匹配且不区分大小写() {
+        assert_eq!(
+            filtered_processes(&wizard_with_processes("")),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(filtered_processes(&wizard_with_processes("CS")), vec![1]);
+        assert_eq!(
+            filtered_processes(&wizard_with_processes("  steam ")),
+            vec![3]
+        );
+        assert_eq!(
+            filtered_processes(&wizard_with_processes(".exe")),
+            vec![0, 1, 2, 3]
+        );
+        assert!(filtered_processes(&wizard_with_processes("不存在")).is_empty());
+    }
 
     #[test]
     fn 分辨率列表去重并从高到低排列() {
